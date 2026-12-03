@@ -673,7 +673,7 @@ $('#btnSignup').onclick = async () => {
   const email = $('#authEmail').value.trim(), password = $('#authPass').value;
   if (!email || password.length < 6) { authMsg('Enter your email and a password of at least 6 characters, then tap Create account.', 'err'); return; }
   const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } });
-  if (error) authMsg(/team list|Database error/i.test(error.message) ? 'This email is not on the Gateway team list yet. Ask Grant or Brandon to add you.' : error.message, 'err');
+  if (error) authMsg(/team list|Database error/i.test(error.message) ? 'Use your @gatewaysubs.com email to create an account.' : error.message, 'err');
   else if (!data.session) authMsg('Check your email for a confirmation link, then come back and sign in.', 'ok');
 };
 $('#btnForgot').onclick = async () => {

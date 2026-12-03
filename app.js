@@ -147,7 +147,7 @@ const myStages = () => S.stages.filter(s => s.owner_id === S.me.id && s.status =
 const myProjects = () => S.projects.filter(p => openP(p) && p.owner_id === S.me.id);
 const myTasks = () => S.tasks.filter(t => openT(t) && t.owner_id === S.me.id);
 const myApprovals = () => S.projects.filter(p => p.approval_status === 'pending' && p.approver_id === S.me.id);
-const myRoutines = () => S.routines.filter(r => r.active && r.owner_id === S.me.id);
+const myRoutines = () => S.routines.filter(r => r.active && r.owner_id === S.me.id && !isHidden('routine', r.id));
 
 /* ---------- rows ---------- */
 function projectRow(p) {

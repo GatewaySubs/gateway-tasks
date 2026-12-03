@@ -5,7 +5,7 @@ Company task app for Gateway Subs: projects with stages and handoffs, tasks, rou
 ## What lives where
 - **App (static site):** `index.html`, `app.js`, `config.js`, `icon.svg`, `manifest.json`. These are the only files that get published.
 - **Database:** Supabase project `gateway-tasks` (`imfvtojwcwksxvxckaxq`) in the "Gateway Subs" org.
-- **Schema:** `supabase/migrations/001…004` (run in order on a fresh project to rebuild it).
+- **Schema:** `supabase/migrations/001…006` (run in order on a fresh project to rebuild it).
 - **Sync function:** `supabase/functions/sheet-sync/index.ts` (deploy with verify_jwt off; it checks its own key).
 - **Sheet side:** `Gateway Task Sync.gs` (paste into the sheet's Extensions > Apps Script; install steps are at the top of that file).
 - **Never publish:** `supabase/seed.sql` and `tools/` (they contain company task data). See `.gitignore`.
@@ -16,9 +16,17 @@ Company task app for Gateway Subs: projects with stages and handoffs, tasks, rou
 
 ## Moving to another Supabase account
 - Easiest: Supabase > Project Settings > General > **Transfer project** to another org (you must be an owner of both). Nothing else changes.
-- Rebuild: run the 5 migrations, redeploy `sheet-sync`, add a new `sheet_secret` row in `sync_config`, copy the data over, change the 2 values in `config.js`, update `SYNC_URL` in the Apps Script and re-run Set up sync, and have people create accounts again.
+- Rebuild: run the 6 migrations, redeploy `sheet-sync`, add a new `sheet_secret` row in `sync_config`, copy the data over, change the 2 values in `config.js`, update `SYNC_URL` in the Apps Script and re-run Set up sync, and have people create accounts again.
 
 ## Rules carried over from Grant's sheet
 - One owner per project/task. Moving a deadline needs a reason (kept in History, original due is remembered).
 - Closed on is confirmed by an admin, never automatic.
 - The app sends and orders nothing outside the company.
+
+## Sheet sync (installed 2026-12-03)
+- Runs as its own Apps Script project, "Gateway Task Sync", in the gatewaysubscalendar@gmail.com account (script.google.com). It opens the sheet by ID, so there's no menu inside the sheet. The code is in `Gateway Task Sync (standalone).gs`.
+- The SECRET script property holds the sync key. Triggers: an on-edit trigger on the sheet, plus `pullFromApp` every 5 minutes, plus `checkSync` every day around 6 AM. checkSync compares every row in the sheet with the app, pushes any sheet row that differs (the sheet wins), and writes the result to the "Sync check" tab.
+- Run `pushAll` or `showStatus` from the Apps Script editor when needed. The original in-sheet version is `Gateway Task Sync.gs`. It only works when the browser is signed in to one Google account.
+- Routines have no ID column and match by name + area. Renaming a routine in the sheet makes a new one in the app, so delete the old one there.
+- Owner text that isn't one person ("Grant/Brandon", "Team", "NA") is kept in `owner_label`, so it never gets blanked. Picking one person in the app replaces it.
+- Notes (add yours here), Progress and Stage sync both ways. Progress and Stage use the same dropdown values as the sheet, because the sheet rejects anything else.

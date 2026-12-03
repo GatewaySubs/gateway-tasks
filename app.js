@@ -94,9 +94,11 @@ async function loadAll() {
   ]);
   Object.assign(S, { people, projects, stages, tasks, routines, rlog, approvals });
   S.lists = {}; lists.forEach(l => (S.lists[l.kind] ||= []).push(l.value));
+  const [hid, notes] = await Promise.all([q(sb.from('hidden_items').select('kind,item_id')), q(sb.from('notifications').select('*').is('read_at', null).order('created_at', { ascending: false }))]);
+  S.hidden = new Set(hid.map(h => h.kind + ':' + h.item_id)); S.notes = notes;
   S.inbox = isAdmin() ? await q(sb.from('inbox').select('*').eq('status', 'new').order('created_at', { ascending: false })) : [];
 }
-async function refresh() { try { await loadAll(); render(); } catch (e) { toast(e.message); } }
+async function refresh() { try { await loadAll(); if (S.view === 'project') await loadPD(); render(); } catch (e) { toast(e.message); } }
 
 /* ---------- UI helpers ---------- */
 let toastT;
@@ -126,7 +128,7 @@ function openModal(title, html, onSubmit, opts = {}) {
   setTimeout(() => $('input:not([type=hidden]),textarea,select', form)?.focus(), 30);
   return form;
 }
-function closeModal() { $('#modalRoot').innerHTML = ''; }
+function closeModal() { const had = $('#modalRoot').innerHTML; $('#modalRoot').innerHTML = ''; if (had && S.view === 'project' && S.me) loadPD().then(render).catch(() => {}); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
 const opt = (v, label, sel) => `<option value="${esc(v)}" ${String(v) === String(sel ?? '') ? 'selected' : ''}>${esc(label ?? v)}</option>`;
@@ -184,16 +186,22 @@ const VIEWS = {
 };
 function renderNav() {
   const items = Object.entries(VIEWS).filter(([, v]) => !v.admin || isAdmin());
-  const badge = k => k === 'inbox' && S.inbox.length ? `<span class="badge">${S.inbox.length}</span>` : k === 'work' && myApprovals().length ? `<span class="badge">${myApprovals().length}</span>` : '';
-  const btn = ([k, v]) => `<button data-view="${k}" class="${S.view === k ? 'on' : ''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${v.icon}</svg><span>${v.label}</span>${badge(k)}</button>`;
+  const badge = k => k === 'inbox' && S.inbox.length ? `<span class="badge">${S.inbox.length}</span>` : k === 'work' && (myApprovals().length + (S.notes?.length || 0)) ? `<span class="badge">${myApprovals().length + S.notes.length}</span>` : '';
+  const btn = ([k, v]) => `<button data-view="${k}" class="${S.view === k || (S.view === 'project' && k === (S.prevView || 'work')) ? 'on' : ''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${v.icon}</svg><span>${v.label}</span>${badge(k)}</button>`;
   $('#tabNav').innerHTML = items.map(btn).join('');
   $('#sideNav').innerHTML = `<div class="brandmark"><div class="logo">GW</div>Gateway Tasks</div>${items.map(btn).join('')}<div class="spacer"></div><div class="tiny muted" style="padding:0 10px">${esc(S.me.name)} · ${S.me.role}</div>`;
 }
 function render() {
-  if (!VIEWS[S.view] || (VIEWS[S.view].admin && !isAdmin())) S.view = 'work';
+  if (S.view === 'project' && !proj(S.pid)) S.view = S.prevView || 'work';
+  if (S.view !== 'project' && (!VIEWS[S.view] || (VIEWS[S.view].admin && !isAdmin()))) S.view = 'work';
   renderNav();
-  $('#viewTitle').textContent = VIEWS[S.view].label;
-  $('#view').innerHTML = ({ work: viewWork, routines: viewRoutines, review: viewReview, inbox: viewInbox })[S.view]();
+  $('#viewTitle').textContent = S.view === 'project' ? 'Project' : VIEWS[S.view].label;
+  const v = $('#view'); v.onclick = v.onchange = v.onkeydown = null;
+  v.innerHTML = ({ work: viewWork, routines: viewRoutines, review: viewReview, inbox: viewInbox, project: viewProject })[S.view]();
+  if (S.view === 'project') {
+    wireProjectPage();
+    if (S._refocus) { const sel = S._refocus === 'task' ? '[data-pg-addtask]' : `[data-pg-cl-new='${S._refocus.replace(/'/g, "\\'")}']`; $(sel)?.focus(); S._refocus = null; }
+  }
   const qEl = $('#q'); if (qEl && S._focusQ) { qEl.focus(); qEl.setSelectionRange(qEl.value.length, qEl.value.length); S._focusQ = false; }
 }
 
@@ -225,7 +233,8 @@ function workItems() {
   let P = S.projects, T = S.tasks;
   if (w.scope === 'mine') { const ids = new Set(P.filter(mineP).map(p => p.id)); P = P.filter(p => ids.has(p.id)); T = T.filter(t => t.owner_id === me || ids.has(t.project_id)); }
   let items = [...P.map(r => ({ k: 'P', id: r.id, r })), ...T.map(r => ({ k: 'T', id: r.id, r }))];
-  items = items.filter(it => w.show === 'all' ? true : w.show === 'done' ? !isOpen(it) : isOpen(it));
+  const hid = it => isHidden(it.k === 'P' ? 'project' : 'task', it.id);
+  items = items.filter(it => w.show === 'hidden' ? hid(it) : !hid(it) && (w.show === 'all' ? true : w.show === 'done' ? !isOpen(it) : isOpen(it)));
   items = items.filter(it => matchQ(it.r.id, it.r.title, it.r.area, it.r.store, ownerOf(it.r), it.r.next_step, it.r.notes));
   return items;
 }
@@ -270,7 +279,7 @@ function workList(items) {
 }
 function workBoard(items) {
   const w = workPrefs();
-  const cols = SHEET_STAGES.filter(s => s !== 'Done' || w.show !== 'open');
+  const cols = SHEET_STAGES.filter(s => s !== 'Done' || !['open', 'hidden'].includes(w.show) || items.some(it => stageOf(it.r) === 'Done'));
   const card = it => { const r = it.r, a = attention(it), par = it.k === 'T' && r.project_id ? proj(r.project_id) : null;
     const subs = it.k === 'P' ? S.tasks.filter(t => t.project_id === r.id) : [];
     return `<div class="bcard" draggable="true" data-drag="${it.k}:${esc(r.id)}" data-open-${it.k === 'P' ? 'project' : 'task'}="${esc(r.id)}">
@@ -285,8 +294,10 @@ function viewWork() {
   const w = workPrefs(), appr = myApprovals(), items = workItems();
   const routs = myRoutines().filter(r => r.kind === 'checkoff' && !['On track'].includes(routineState(r).status));
   return `<div class="toolbar">${segBtns2('mode', [['week', 'This week'], ['person', 'By person'], ['board', 'Board'], ['area', 'By area / store']])}</div>
-  <div class="toolbar">${segBtns2('scope', [['mine', 'Mine'], ['all', 'Everyone']])}${segBtns2('show', [['open', 'Open'], ['done', 'Done'], ['all', 'All']])}</div>
+  <div class="toolbar">${segBtns2('scope', [['mine', 'Mine'], ['all', 'Everyone']])}${segBtns2('show', [['open', 'Open'], ['done', 'Done'], ['all', 'All'], ['hidden', 'Hidden']])}</div>
   <div class="toolbar">${searchBox()}<button class="btn" data-act="new-project">New project</button><button class="btn pri" data-act="quick-add">Add task</button></div>
+  ${S.notes?.length ? `<div class="card"><div class="card-head"><h2>Mentioned you</h2><span class="chip vio">${S.notes.length}</span><button class="btn sm ghost" data-notes-read>Mark all read</button></div>
+    ${S.notes.map(n => `<div class="wrow" data-note="${n.id}" data-proj="${esc(n.project_id)}"><span class="tag proj">${esc(n.project_id)}</span><div class="main"><div class="title">${esc(pname(n.from_id))}: ${esc(n.body)}</div><div class="meta"><span>${esc(proj(n.project_id)?.title || '')}</span><span>${fmtTs(n.created_at)}</span></div></div></div>`).join('')}</div>` : ''}
   ${appr.length ? `<div class="card"><div class="card-head"><h2>Waiting on your approval</h2><span class="chip vio">${appr.length}</span></div>${appr.map(p => workRow({ k: 'P', id: p.id, r: p })).join('')}</div>` : ''}
   ${routs.length && w.scope === 'mine' ? `<div class="card"><div class="card-head"><h2>Your routines due</h2><span class="chip">${routs.length}</span></div>${routs.map(routineRow).join('')}</div>` : ''}
   ${w.mode === 'board' ? workBoard(items) : workList(items)}`;
@@ -306,10 +317,10 @@ const segBtns = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([
 
 function viewRoutines() {
   const f = S.filters.routines;
-  let rows = S.routines.filter(r => r.active).filter(r => f === 'mine' ? r.owner_id === S.me.id : f === 'due' ? r.kind === 'checkoff' && !['On track', 'Responsibility'].includes(routineState(r).status) : f === 'resp' ? r.kind === 'responsibility' : true);
+  let rows = S.routines.filter(r => r.active).filter(r => f === 'hidden' ? isHidden('routine', r.id) : !isHidden('routine', r.id)).filter(r => f === 'hidden' ? true : f === 'mine' ? r.owner_id === S.me.id : f === 'due' ? r.kind === 'checkoff' && !['On track', 'Responsibility'].includes(routineState(r).status) : f === 'resp' ? r.kind === 'responsibility' : true);
   rows = rows.filter(r => matchQ(r.name, r.area, pname(r.owner_id)));
   const groups = {}; rows.forEach(r => (groups[`${r.area} · ${r.cadence}`] ||= []).push(r));
-  return `<div class="toolbar">${segBtns('routines', [['mine', 'Mine'], ['due', 'Due / missed'], ['resp', 'Responsibilities'], ['all', 'All']])}${searchBox()}
+  return `<div class="toolbar">${segBtns('routines', [['mine', 'Mine'], ['due', 'Due / missed'], ['resp', 'Responsibilities'], ['all', 'All'], ['hidden', 'Hidden']])}${searchBox()}
     ${isAdmin() ? '<button class="btn" data-act="new-routine">Add routine</button>' : ''}</div>
     ${Object.keys(groups).length ? Object.entries(groups).map(([g, rs]) => `<div class="card"><div class="card-head"><h2>${esc(g)}</h2><span class="chip">${rs.length}</span></div>${rs.map(routineRow).join('')}</div>`).join('') : `<div class="card empty">${f === 'mine' ? 'No routines assigned to you yet. An admin assigns owners.' : 'Nothing here.'}</div>`}`;
 }
@@ -398,7 +409,7 @@ async function openTask(id) {
     ${filesBlock(files, { task_id: id })}
     <div class="section"><span class="eyebrow">Source</span><div class="small">${esc(t.source || '—')}</div></div>
     <div class="section"><span class="eyebrow">History</span>${activityList(acts)}</div>
-    ${isAdmin() || t.created_by === S.me.id ? `<div class="btnrow"><button type="button" class="btn sm ghost danger" data-del-task="${esc(id)}">Delete task</button></div>` : ''}`,
+    <div class="btnrow"><button type="button" class="btn sm ghost" data-hide="task:${esc(id)}">${isHidden('task', id) ? 'Unhide' : 'Hide from my screens'}</button>${isAdmin() || t.created_by === S.me.id ? `<button type="button" class="btn sm ghost danger" data-del-task="${esc(id)}">Delete task</button>` : ''}</div>`,
   async fd => {
     const due = nz(fd.get('due'));
     const upd = { title: fd.get('title').trim(), owner_id: nz(fd.get('owner_id')), status: fd.get('status'), due, priority: fd.get('priority'),
@@ -415,7 +426,7 @@ async function openTask(id) {
 
 /* ---------- checklist / files / activity blocks ---------- */
 function checklistBlock(items, ref) {
-  return `<div class="section"><span class="eyebrow">Checklist to finish</span>
+  return `<div class="section"><span class="eyebrow">To-do list</span>
     <div data-cl-wrap>${items.map(c => `<div class="cl ${c.done ? 'done' : ''}"><input type="checkbox" data-cl-toggle="${c.id}" ${c.done ? 'checked' : ''}><span>${esc(c.text)}</span>${c.done && c.done_by ? `<span class="tiny muted">${esc(pname(c.done_by))}</span>` : ''}<button type="button" class="iconbtn" data-cl-del="${c.id}" aria-label="Remove">×</button></div>`).join('') || '<div class="empty">No checklist items.</div>'}</div>
     <div class="dynrow" style="margin-top:6px"><input data-cl-new placeholder="Add a checklist item"><button type="button" class="btn sm" data-cl-add='${esc(JSON.stringify(ref))}'>Add</button></div></div>`;
 }
@@ -498,56 +509,164 @@ function newProject(prefill = {}) {
   } });
 }
 
+/* ---------- project page ---------- */
+// Opening a project shows a full page (stages, checklist, tasks with to-dos, files, updates). "Edit details" opens the form.
 async function openProject(id) {
-  const p = S.projects.find(x => x.id === id); if (!p) { toast('You do not have access to ' + id); return; }
-  const stages = S.stages.filter(s => s.project_id === id).sort((a, b) => a.ord - b.ord);
-  const subs = S.tasks.filter(t => t.project_id === id);
-  const [checklist, files, acts] = await Promise.all([
-    q(sb.from('checklist_items').select('*').eq('project_id', id).order('ord')),
+  if (!proj(id)) { toast('You do not have access to ' + id); return; }
+  closeModal();
+  if (S.view !== 'project') S.prevView = S.view;
+  S.view = 'project'; S.pid = id; S.pd = null; S.ptOpen ||= new Set();
+  render(); window.scrollTo(0, 0);
+  await loadPD(); render();
+}
+async function loadPD() {
+  const id = S.pid; if (!id) return;
+  const taskIds = S.tasks.filter(t => t.project_id === id).map(t => t.id);
+  const [cl, files, acts, ups] = await Promise.all([
+    q(sb.from('checklist_items').select('*').or(`project_id.eq.${id}${taskIds.length ? `,task_id.in.(${taskIds.join(',')})` : ''}`).order('ord')),
     q(sb.from('attachments').select('*').eq('project_id', id).order('created_at')),
-    q(sb.from('activity').select('*').eq('project_id', id).order('at', { ascending: false }).limit(50)),
+    q(sb.from('activity').select('*').eq('project_id', id).order('at', { ascending: false }).limit(60)),
+    q(sb.from('updates').select('*').eq('project_id', id).order('created_at', { ascending: false }).limit(100)),
   ]);
+  if (S.pid === id) S.pd = { cl, files, acts, ups };
+}
+function projectProgress(p, cl) {
+  if (cl && cl.length) return Math.round(cl.filter(c => c.done).length / cl.length * 100);
+  const n = parseInt(p.progress, 10); return Number.isFinite(n) ? n : 0;
+}
+const todoRow = c => `<label class="cl ${c.done ? 'done' : ''}"><input type="checkbox" data-pg-cl="${c.id}" ${c.done ? 'checked' : ''}><span>${esc(c.text)}</span>${c.done && c.done_by ? `<span class="tiny muted">${esc(pname(c.done_by))}</span>` : ''}<button type="button" class="iconbtn" data-pg-cl-del="${c.id}" aria-label="Remove">×</button></label>`;
+const addTodo = (ref, ph) => `<div class="addline"><input data-pg-cl-new='${esc(JSON.stringify(ref))}' placeholder="${ph}" enterkeyhint="done"></div>`;
+const linkMentions = body => esc(body).replace(/@([A-Za-z][\w'.-]*)/g, (m, n) => S.people.some(p => p.name.toLowerCase().startsWith(n.toLowerCase())) ? `<b class="mention">${m}</b>` : m);
+function viewProject() {
+  const p = proj(S.pid); if (!p) return '<div class="card empty">Project not found.</div>';
+  const pd = S.pd;
+  const stages = S.stages.filter(s => s.project_id === p.id).sort((a, b) => a.ord - b.ord);
   const active = stages.find(s => s.status === 'Active');
+  const subs = S.tasks.filter(t => t.project_id === p.id).sort((a, b) => (openT(b) - openT(a)) || (a.due || '9999').localeCompare(b.due || '9999') || a.id.localeCompare(b.id));
+  const cl = pd?.cl || [], projCl = cl.filter(c => c.project_id === p.id && !c.task_id);
+  const pct = projectProgress(p, pd ? cl : null);
   const canAdvance = isAdmin() || (active ? active.owner_id === S.me.id : p.owner_id === S.me.id);
   const isApprover = p.approval_status === 'pending' && (p.approver_id === S.me.id || isAdmin());
-  const hasReport = files.some(f => f.is_report);
-  const openCl = checklist.filter(c => !c.done).length;
-  const finishLabel = active && stages.indexOf(active) < stages.length - 1 ? `Finish "${esc(active.name)}" and hand off to ${esc(pname(stages[stages.indexOf(active) + 1].owner_id) || 'next stage')}` : 'Mark finished';
-  const blockers = [p.needs_report && !hasReport ? 'Upload the report first (it is required for this project).' : '', openCl ? `${openCl} checklist item${openCl > 1 ? 's' : ''} still open.` : ''].filter(Boolean);
-  openModal(`<span class="muted small">${esc(p.id)}</span> ${esc(p.title)}`, `
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${prio(p.priority)} ${statusChip(p.status)} ${flagChip(projectFlag(p))}
-      ${p.approver_id ? `<span class="chip vio">Approval: ${esc(pname(p.approver_id))}${p.approval_status !== 'none' ? ' · ' + esc(p.approval_status) : ''}</span>` : ''}${p.needs_report ? `<span class="chip ${hasReport ? 'ok' : 'warn'}">Report ${hasReport ? 'uploaded' : 'needed'}</span>` : ''}</div>
-    ${isApprover ? `<div class="notice info">This project is waiting on ${p.approver_id === S.me.id ? 'your' : esc(pname(p.approver_id)) + "'s"} approval.
+  const hasReport = (pd?.files || []).some(f => f.is_report);
+  const openCl = cl.filter(c => !c.done).length;
+  const next = active ? stages[stages.indexOf(active) + 1] : null;
+  const finishLabel = active && next ? `Finish "${esc(active.name)}" and hand to ${esc(pname(next.owner_id) || next.name)}` : 'Mark finished';
+  const a = attention({ k: 'P', r: p });
+  const hidden = isHidden('project', p.id);
+  return `<div class="pg-top"><button class="btn sm ghost" data-pg-back>← Back</button><span class="spacer"></span>
+    <button class="btn sm ghost" data-hide="project:${esc(p.id)}">${hidden ? 'Unhide' : 'Hide from my screens'}</button><button class="btn sm" data-pg-edit>Edit details</button></div>
+  <div class="card pg">
+    <div class="tiny muted">${esc([p.id, p.area, p.priority].filter(Boolean).join(' · '))}${hidden ? ' · hidden on your screens' : ''}</div>
+    <h2 class="pg-title">${esc(p.title)}</h2>
+    <div class="pg-facts">
+      <span><span class="muted">Owner</span> ${esc(ownerOf(p) || 'No owner')}</span>
+      <span><span class="muted">Deadline</span> ${p.due ? fmtDay(p.due) : 'none'}</span>
+      ${p.approver_id ? `<span><span class="muted">Approver</span> ${esc(pname(p.approver_id))}</span>` : ''}
+      <span class="pbar-wrap"><span class="muted">Progress</span><span class="pbar"><i style="width:${pct}%"></i></span><b>${pct}%</b></span>
+      ${a ? `<span class="chip ${a === 'Due today' ? 'acc' : a === 'Awaiting approval' ? 'vio' : 'bad'}">${a}</span>` : ''}
+    </div>
+    ${p.done_means ? `<div class="pg-done"><span class="eyebrow">Done means</span><div>${esc(p.done_means)}</div></div>` : ''}
+    ${p.next_step || p.blocked_by ? `<dl class="kv small" style="margin-top:10px">${p.next_step ? `<dt>Next step</dt><dd>${esc(p.next_step)}</dd>` : ''}${p.blocked_by ? `<dt>Blocked by</dt><dd>${esc(p.blocked_by)}</dd>` : ''}</dl>` : ''}
+    ${isApprover ? `<div class="notice info" style="margin-top:12px">Waiting on ${p.approver_id === S.me.id ? 'your' : esc(pname(p.approver_id)) + "'s"} approval.
       <div class="btnrow"><button type="button" class="btn sm pri" data-approve="approved">Approve</button><button type="button" class="btn sm" data-approve="changes">Send back with changes</button></div></div>` : ''}
-    ${isAdmin() && p.status === 'Review' && p.approval_status !== 'pending' && !p.closed_on ? `<div class="notice ok">Ready to close. <button type="button" class="btn sm pri" data-close-project>Close it today</button></div>` : ''}
+    ${isAdmin() && p.status === 'Review' && p.approval_status !== 'pending' && !p.closed_on ? `<div class="notice ok" style="margin-top:12px">Ready to close. <button type="button" class="btn sm pri" data-close-project>Close it today</button></div>` : ''}
+  </div>
 
-    <div class="section"><span class="eyebrow">Stages</span>
-      ${stages.length ? `<ol class="stages">${stages.map(s => `<li class="${s.status}"><div class="dot">${s.status === 'Done' ? '✓' : s.ord}</div><div class="s-main"><b>${esc(s.name)}</b> · ${esc(pname(s.owner_id) || 'no owner')}
-        <div class="tiny muted">${s.status === 'Active' ? 'In progress since ' + fmtTs(s.started_at) : s.status === 'Done' ? 'Finished ' + fmtTs(s.finished_at) : 'Up next'}</div></div></li>`).join('')}</ol>`
-        : `<div class="small muted">No stages. Owner: ${esc(ownerOf(p) || 'none yet')}</div>`}
-      ${p.status !== 'Done' && canAdvance && (active || !stages.length) && p.approval_status !== 'pending' ? `${blockers.length ? `<div class="notice warn">${blockers.map(esc).join('<br>')}</div>` : ''}
-        <div class="btnrow"><button type="button" class="btn sm ${blockers.length ? '' : 'pri'}" data-advance ${p.needs_report && !hasReport ? 'disabled' : ''}>${finishLabel}</button>
-        ${isAdmin() ? '<button type="button" class="btn sm ghost" data-edit-stages>Edit stages</button>' : ''}</div>` : (isAdmin() ? '<div class="btnrow"><button type="button" class="btn sm ghost" data-edit-stages>Edit stages</button></div>' : '')}</div>
+  <div class="card"><div class="card-head"><h2>Stages</h2><span class="muted small">${active ? 'Now with ' + esc(pname(active.owner_id) || active.name) : ''}</span></div>
+    ${stages.length ? `<div class="stagebar">${stages.map(s => `<div class="sb ${s.status}"><b>${s.ord}. ${esc(s.name)}</b><span>${esc(pname(s.owner_id) || 'no owner')}</span></div>`).join('')}</div>`
+      : `<div class="empty">No stages yet.${isAdmin() ? ' Add stages if this project moves between people (for example Plan, Build, Test, Approve).' : ''}</div>`}
+    <div class="btnrow">${p.status !== 'Done' && canAdvance && active && p.approval_status !== 'pending' ? `<button type="button" class="btn sm ${openCl ? '' : 'pri'}" data-advance ${p.needs_report && !hasReport ? 'disabled title="Upload the report first"' : ''}>${finishLabel}</button>` : ''}
+      ${isAdmin() ? `<button type="button" class="btn sm ghost" data-edit-stages>${stages.length ? 'Edit stages' : 'Add stages'}</button>` : ''}</div>
+    ${p.needs_report && !hasReport ? '<p class="small muted" style="margin:8px 0 0">A report is required before this can be finished. Upload it under Files.</p>' : ''}</div>
 
-    <div class="section"><span class="eyebrow">Sub-tasks</span>
-      ${subs.map(taskRow).join('') || '<div class="empty">No sub-tasks.</div>'}
-      <button type="button" class="btn sm" data-add-sub>Add sub-task</button></div>
-    ${checklistBlock(checklist, { project_id: id })}
-    ${filesBlock(files, { project_id: id })}
+  <div class="grid2 pg-grid">
+  <div>
+    <div class="card"><div class="card-head"><h2>Project checklist</h2><span class="chip">${projCl.filter(c => c.done).length}/${projCl.length}</span></div>
+      ${pd ? (projCl.map(todoRow).join('') || '<div class="empty">Things to tick off for the project as a whole.</div>') : '<div class="empty">Loading…</div>'}
+      ${addTodo({ project_id: p.id }, 'Add a checklist item, then press enter')}</div>
 
-    <div class="section"><span class="eyebrow">Details</span>
+    <div class="card"><div class="card-head"><h2>Tasks</h2><span class="chip">${subs.filter(t => t.status === 'Done').length}/${subs.length} done</span></div>
+      ${subs.map(t => { const td = cl.filter(c => c.task_id === t.id), open = S.ptOpen.has(t.id), f = attention({ k: 'T', r: t });
+        return `<div class="ptask ${openT(t) ? '' : 'closed'}"><div class="ptask-h">
+          <button class="tog" data-ptog="${esc(t.id)}" aria-label="${open ? 'Hide' : 'Show'} to-dos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="${open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'}"/></svg></button>
+          <div class="main" data-open-task="${esc(t.id)}"><div class="title">${esc(t.title)}</div><div class="meta"><span>${esc(ownerOf(t) || 'No owner')}</span>${t.due ? `<span>Due ${fmtDay(t.due)}</span>` : ''}<span>${td.filter(c => c.done).length}/${td.length} to-dos</span>${t.status === 'Done' ? '<span>Done</span>' : ''}${isHidden('task', t.id) ? '<span>hidden on your screens</span>' : ''}</div></div>
+          ${f ? `<span class="chip ${f === 'Due today' ? 'acc' : 'bad'}">${f}</span>` : ''}</div>
+          ${open ? `<div class="ptask-todos">${td.map(todoRow).join('')}${addTodo({ task_id: t.id }, 'Add a to-do, then press enter')}</div>` : ''}</div>`; }).join('') || '<div class="empty">No tasks yet.</div>'}
+      <div class="addline"><input data-pg-addtask placeholder="Add a task, then press enter" enterkeyhint="done"></div>
+      <p class="tiny muted" style="margin:6px 0 0">New tasks go to ${esc(pname(active?.owner_id || p.owner_id) || 'nobody yet')}. Tap a task to change its owner, due date or details.</p></div>
+
+    <div class="card"><div class="card-head"><h2>Files</h2></div>
+      ${(pd?.files || []).map(f => `<div class="cl"><span><a href="#" data-pg-file="${esc(f.path)}">${esc(f.name)}</a> ${f.is_report ? '<span class="chip ok">Report</span>' : ''}</span><span class="tiny muted">${esc(pname(f.uploaded_by))} · ${fmtTs(f.created_at)}</span></div>`).join('') || '<div class="empty">No files yet.</div>'}
+      <div class="dynrow" style="margin-top:6px"><input type="file" data-pg-file-input><label class="check tiny"><input type="checkbox" data-pg-file-report> It's the report</label><button type="button" class="btn sm" data-pg-upload>Upload</button></div></div>
+  </div>
+  <div>
+    <div class="card"><div class="card-head"><h2>Updates</h2></div>
+      <textarea data-pg-upd placeholder="Post an update. Type @ and a name to notify someone." rows="3"></textarea>
+      <div class="mention-row"><span class="tiny muted">Mention:</span>${S.people.filter(x => x.active && x.id !== S.me.id).map(x => `<button type="button" class="chip" data-pg-mention="${esc(x.name)}">@${esc(x.name)}</button>`).join('')}</div>
+      <div class="btnrow" style="margin-top:6px"><button type="button" class="btn sm pri" data-pg-post>Post update</button></div>
+      ${(pd?.ups || []).map(u => `<div class="upd"><div><b>${esc(pname(u.author_id))}</b> <span class="tiny muted">${fmtTs(u.created_at)}</span>${u.author_id === S.me.id || isAdmin() ? `<button type="button" class="iconbtn" data-pg-upd-del="${u.id}" aria-label="Delete update" style="float:right">×</button>` : ''}</div><div class="upd-body">${linkMentions(u.body)}</div></div>`).join('') || (pd ? '<div class="empty">No updates yet.</div>' : '')}
+    </div>
+    <details class="card"><summary><b>History</b> <span class="muted small">owner, deadline, stage and status changes</span></summary>${activityList(pd?.acts || [])}</details>
+  </div></div>`;
+}
+async function pgAct(fn) { try { await fn(); } catch (e) { toast(e.message); } await refresh(); }
+function wireProjectPage() {
+  const v = $('#view'), p = proj(S.pid); if (!p) return;
+  const stages = S.stages.filter(s => s.project_id === p.id).sort((a, b) => a.ord - b.ord);
+  v.onclick = async e => {
+    const t = e.target.closest('button,[data-pg-file]'); if (!t) return;
+    const d = t.dataset;
+    if ('pgBack' in d) { S.view = S.prevView || 'work'; S.pid = null; render(); return; }
+    if ('pgEdit' in d) return editProject(p.id);
+    if ('advance' in d) return advanceProject(p, stages, (S.pd?.cl || []).filter(c => !c.done).length);
+    if ('editStages' in d) return editStages(p, stages);
+    if (d.approve) return decideApproval(p, d.approve);
+    if ('closeProject' in d) return pgAct(async () => { await q(sb.from('projects').update({ status: 'Done', closed_on: today(), updated_via: 'app' }).eq('id', p.id)); toast('Closed'); });
+    if (d.ptog) { e.stopPropagation(); S.ptOpen.has(d.ptog) ? S.ptOpen.delete(d.ptog) : S.ptOpen.add(d.ptog); render(); return; }
+    if (d.pgClDel) return pgAct(() => q(sb.from('checklist_items').delete().eq('id', d.pgClDel)));
+    if (d.pgMention) { const ta = $('[data-pg-upd]', v); ta.value = (ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value) + '@' + d.pgMention + ' '; ta.focus(); return; }
+    if ('pgPost' in d) {
+      const ta = $('[data-pg-upd]', v), body = ta.value.trim(); if (!body) { toast('Type your update first'); ta.focus(); return; }
+      const mentions = S.people.filter(x => new RegExp('@' + x.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(body)).map(x => x.id);
+      return pgAct(async () => { await q(sb.from('updates').insert({ project_id: p.id, body, mentions })); toast(mentions.length ? `Posted. Notified ${mentions.map(pname).join(', ')}.` : 'Posted'); });
+    }
+    if (d.pgUpdDel) { if (!confirm('Delete this update?')) return; return pgAct(() => q(sb.from('updates').delete().eq('id', d.pgUpdDel))); }
+    if (d.pgFile) { e.preventDefault(); const { data, error } = await sb.storage.from('attachments').createSignedUrl(d.pgFile, 300); if (error) toast(error.message); else window.open(data.signedUrl, '_blank', 'noopener'); return; }
+    if ('pgUpload' in d) {
+      const file = $('[data-pg-file-input]', v).files[0]; if (!file) { toast('Pick a file first'); return; }
+      const path = `${p.id}/${Date.now()}-${file.name.replace(/[^\w.\-]+/g, '_')}`; t.disabled = true;
+      return pgAct(async () => { const { error } = await sb.storage.from('attachments').upload(path, file); if (error) throw new Error(error.message);
+        await q(sb.from('attachments').insert({ project_id: p.id, path, name: file.name, is_report: $('[data-pg-file-report]', v).checked, uploaded_by: S.me.id })); toast('Uploaded'); });
+    }
+  };
+  v.onchange = e => { const cb = e.target.closest('[data-pg-cl]'); if (!cb) return;
+    cb.closest('.cl').classList.toggle('done', cb.checked);
+    pgAct(() => q(sb.from('checklist_items').update({ done: cb.checked, done_by: cb.checked ? S.me.id : null, done_at: cb.checked ? new Date().toISOString() : null }).eq('id', cb.dataset.pgCl))); };
+  v.onkeydown = e => {
+    if (e.key !== 'Enter') return;
+    const inp = e.target; const text = inp.value?.trim();
+    if (inp.dataset.pgClNew !== undefined) { e.preventDefault(); if (!text) return; inp.value = ''; S._refocus = inp.dataset.pgClNew;
+      return pgAct(() => q(sb.from('checklist_items').insert({ ...JSON.parse(inp.dataset.pgClNew), text, ord: Date.now() % 1e9 }))); }
+    if ('pgAddtask' in inp.dataset) { e.preventDefault(); if (!text) return; inp.value = ''; S._refocus = 'task';
+      const active = stages.find(s => s.status === 'Active');
+      return pgAct(async () => { const [nt] = await q(sb.from('tasks').insert({ title: text, project_id: p.id, owner_id: active?.owner_id || p.owner_id || null, priority: 'Normal', scope: 'Company-wide', store: null }).select()); toast(`Added ${nt.id}`); }); }
+  };
+}
+
+function editProject(id) {
+  const p = S.projects.find(x => x.id === id); if (!p) return;
+  openModal(`<span class="muted small">${esc(p.id)}</span> Edit details`, `
     ${F.text('title', 'Project', p.title, 'required')}
     <div class="fields three">${F.select('status', 'Status', PROJECT_STATUSES, p.status, false)}${F.select('priority', 'Priority', list('Priority'), p.priority)}${F.date('due', 'Deadline', p.due)}</div>
     <div class="fields three">${F.people('owner_id', 'Current owner', p.owner_id)}${F.select('area', 'Area', list('Area'), p.area)}${F.text('stores', 'Store(s)', p.stores)}</div>
     ${!p.owner_id && p.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(p.owner_label)}</b>. Pick one person above to replace it.</p>` : ''}
     ${F.area('done_means', 'Done means', p.done_means)}${F.area('next_step', 'Next step', p.next_step)}${F.text('blocked_by', 'Blocked by / needs', p.blocked_by)}
-    ${F.area('user_notes', 'Notes (add yours here)', p.user_notes)}<div class="fields two">${F.select('progress', 'Progress', PROGRESS, p.progress)}${F.select('stage', 'Stage (from the sheet)', SHEET_STAGES, p.stage)}</div>
+    ${F.area('user_notes', 'Notes (add yours here)', p.user_notes)}<div class="fields two">${F.select('stage', 'Stage (from the sheet)', SHEET_STAGES, p.stage)}${F.select('progress', 'Progress (fills in from checklists once there are any)', PROGRESS, p.progress)}</div>
     <div class="fields two">${F.select('depends_on', 'Depends on project', S.projects.filter(x => x.id !== id).map(x => [x.id, `${x.id} ${x.title.slice(0, 50)}`]), p.depends_on)}${F.people('approver_id', 'Approver', p.approver_id, true)}</div>
     ${F.check('needs_report', 'Report required to finish', p.needs_report)}
     ${isAdmin() ? F.date('closed_on', 'Closed on (admin confirms)', p.closed_on) : ''}
     ${F.text('change_note', 'Why are you changing this? (required if the deadline moves)', '')}
-    <dl class="kv small"><dt>Added</dt><dd>${fmtDay(p.added)}</dd><dt>Original due</dt><dd>${fmtDay(p.original_due) || '—'}</dd><dt>Source</dt><dd>${esc(p.source || '—')}</dd><dt>Last update</dt><dd>${esc(p.last_update || '—')}</dd></dl></div>
-    <div class="section"><span class="eyebrow">History</span>${activityList(acts)}</div>`,
+    <dl class="kv small"><dt>Added</dt><dd>${fmtDay(p.added)}</dd><dt>Original due</dt><dd>${fmtDay(p.original_due) || '—'}</dd><dt>Source</dt><dd>${esc(p.source || '—')}</dd><dt>Last update</dt><dd>${esc(p.last_update || '—')}</dd></dl>`,
   async fd => {
     const due = nz(fd.get('due'));
     const upd = { title: fd.get('title').trim(), status: fd.get('status'), priority: nz(fd.get('priority')), due, owner_id: nz(fd.get('owner_id')), area: nz(fd.get('area')),
@@ -561,15 +680,17 @@ async function openProject(id) {
     await q(sb.from('projects').update(upd).eq('id', id));
     toast('Saved');
   });
-  wireDetail(id, 'project');
-  const root = $('#modalRoot');
-  $('[data-add-sub]', root).onclick = () => quickAdd({ project_id: id, owner_id: active?.owner_id || p.owner_id });
-  $('[data-advance]', root)?.addEventListener('click', () => advanceProject(p, stages, openCl));
-  $$('[data-approve]', root).forEach(b => b.onclick = () => decideApproval(p, b.dataset.approve));
-  $('[data-close-project]', root)?.addEventListener('click', async () => {
-    try { await q(sb.from('projects').update({ status: 'Done', closed_on: today(), updated_via: 'app' }).eq('id', id)); toast('Closed'); closeModal(); refresh(); } catch (e) { toast(e.message); }
-  });
-  $('[data-edit-stages]', root)?.addEventListener('click', () => editStages(p, stages));
+}
+
+/* ---------- hide from my screens (the sheet and everyone else are unaffected) ---------- */
+const isHidden = (kind, id) => S.hidden?.has(kind + ':' + id);
+async function toggleHidden(spec) {
+  const [kind, ...rest] = spec.split(':'); const id = rest.join(':');
+  try {
+    if (isHidden(kind, id)) { await q(sb.from('hidden_items').delete().eq('person_id', S.me.id).eq('kind', kind).eq('item_id', id)); toast('Unhidden'); }
+    else { await q(sb.from('hidden_items').insert({ kind, item_id: id })); toast('Hidden from your screens. Find it again under Hidden.'); }
+  } catch (e) { toast(e.message); }
+  closeModal(); refresh();
 }
 
 async function advanceProject(p, stages, openCl) {
@@ -644,6 +765,7 @@ async function openRoutine(id) {
       <div class="fields three">${F.select('area', 'Area', ['Ops', 'Marketing', ...list('Area').filter(a => !['Ops', 'Marketing'].includes(a))], r.area, false)}${F.select('cadence', 'How often', list('Cadence'), r.cadence, false)}${F.select('kind', 'Kind', [['checkoff', 'Check off each time'], ['responsibility', 'Standing responsibility']], r.kind, false)}</div>
       <div class="fields two">${F.people('owner_id', 'Owner', r.owner_id)}${F.select('store', 'Store', list('Store'), r.store)}</div>
       ${F.area('note', 'Note', r.note)}${F.check('active', 'Active', r.active)}` : `<dl class="kv small"><dt>Owner</dt><dd>${esc(ownerOf(r) || '—')}</dd><dt>Note</dt><dd>${esc(r.note || '—')}</dd></dl>`}
+    <div class="btnrow" style="margin-top:0"><button type="button" class="btn sm ghost" data-hide="routine:${r.id}">${isHidden('routine', r.id) ? 'Unhide' : 'Hide from my screens'}</button></div>
     ${r.kind === 'checkoff' ? `<div class="section"><span class="eyebrow">Recent check-offs</span>${logs.map(l => `<div class="act">${fmtDay(l.done_on)} · ${esc(pname(l.done_by))}${l.note ? ' · ' + esc(l.note) : ''}</div>`).join('') || '<div class="empty">Never logged.</div>'}</div>` : ''}`,
   isAdmin() ? async fd => {
     await q(sb.from('routines').update({ name: fd.get('name').trim(), area: fd.get('area'), cadence: fd.get('cadence'), kind: fd.get('kind'), owner_id: nz(fd.get('owner_id')), store: nz(fd.get('store')), note: nz(fd.get('note')), active: !!fd.get('active'), updated_via: 'app' }).eq('id', r.id));
@@ -710,6 +832,9 @@ function changePassword() {
 
 /* ---------- events ---------- */
 document.addEventListener('click', e => {
+  const hb = e.target.closest('[data-hide]'); if (hb) { e.stopPropagation(); toggleHidden(hb.dataset.hide); return; }
+  if (e.target.closest('[data-notes-read]')) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('person_id', S.me.id).is('read_at', null)).then(refresh).catch(err => toast(err.message)); return; }
+  const nt = e.target.closest('[data-note]'); if (nt) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('id', nt.dataset.note)).catch(() => {}); S.notes = S.notes.filter(n => String(n.id) !== nt.dataset.note); openProject(nt.dataset.proj); return; }
   const tg = e.target.closest('[data-toggle]'); if (tg) { e.stopPropagation(); const id = tg.dataset.toggle; S.openRows.has(id) ? S.openRows.delete(id) : S.openRows.add(id); render(); return; }
   const ws = e.target.closest('[data-wseg] button'); if (ws) { setWork(ws.closest('[data-wseg]').dataset.wseg, ws.dataset.val); return; }
   const t = e.target.closest('[data-view],[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');
@@ -763,7 +888,7 @@ async function showApp() {
   $('#authView').hidden = true; $('#appView').hidden = false;
   await refresh();
 }
-function showAuth() { S.me = null; S.work = null; $('#appView').hidden = true; $('#authView').hidden = false; closeModal(); }
+function showAuth() { S.me = null; S.work = null; S.view = 'work'; S.pid = null; $('#appView').hidden = true; $('#authView').hidden = false; closeModal(); }
 
 (async function init() {
   try { const th = localStorage.getItem('gw-theme'); if (th) document.documentElement.dataset.theme = th; } catch {}

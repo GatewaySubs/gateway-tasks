@@ -1,0 +1,9 @@
+{
+  "name": "Gateway Tasks",
+  "short_name": "Gateway Tasks",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f5f3ee",
+  "theme_color": "#1f3a2e",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

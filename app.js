@@ -21,7 +21,7 @@ const weekOf = s => { const d = parseDay(s); const wd = (d.getDay() + 6) % 7; d.
 
 /* ---------- state ---------- */
 const S = { me: null, people: [], lists: {}, projects: [], stages: [], tasks: [], routines: [], rlog: [], inbox: [], approvals: [],
-  view: 'mine', filters: { projects: 'open', tasks: 'open', routines: 'mine', q: '' } };
+  view: 'work', openRows: new Set(), filters: { projects: 'open', tasks: 'open', routines: 'mine', q: '' } };
 const isAdmin = () => S.me?.role === 'admin';
 const person = id => S.people.find(p => p.id === id);
 const pname = id => person(id)?.name || '';
@@ -177,75 +177,132 @@ const listOr = (items, fn, empty) => items.length ? items.map(fn).join('') : `<d
 
 /* ---------- views ---------- */
 const VIEWS = {
-  mine: { label: 'My work', icon: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>' },
-  projects: { label: 'Projects', icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/>' },
-  tasks: { label: 'Tasks', icon: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>' },
+  work: { label: 'Work', icon: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>' },
   routines: { label: 'Routines', icon: '<path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/>' },
   review: { label: 'Review', icon: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>', admin: true },
   inbox: { label: 'Inbox', icon: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>', admin: true },
 };
 function renderNav() {
   const items = Object.entries(VIEWS).filter(([, v]) => !v.admin || isAdmin());
-  const badge = k => k === 'inbox' && S.inbox.length ? `<span class="badge">${S.inbox.length}</span>` : k === 'mine' && myApprovals().length ? `<span class="badge">${myApprovals().length}</span>` : '';
+  const badge = k => k === 'inbox' && S.inbox.length ? `<span class="badge">${S.inbox.length}</span>` : k === 'work' && myApprovals().length ? `<span class="badge">${myApprovals().length}</span>` : '';
   const btn = ([k, v]) => `<button data-view="${k}" class="${S.view === k ? 'on' : ''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${v.icon}</svg><span>${v.label}</span>${badge(k)}</button>`;
   $('#tabNav').innerHTML = items.map(btn).join('');
   $('#sideNav').innerHTML = `<div class="brandmark"><div class="logo">GW</div>Gateway Tasks</div>${items.map(btn).join('')}<div class="spacer"></div><div class="tiny muted" style="padding:0 10px">${esc(S.me.name)} · ${S.me.role}</div>`;
 }
 function render() {
-  if (!VIEWS[S.view] || (VIEWS[S.view].admin && !isAdmin())) S.view = 'mine';
+  if (!VIEWS[S.view] || (VIEWS[S.view].admin && !isAdmin())) S.view = 'work';
   renderNav();
   $('#viewTitle').textContent = VIEWS[S.view].label;
-  $('#view').innerHTML = ({ mine: viewMine, projects: viewProjects, tasks: viewTasks, routines: viewRoutines, review: viewReview, inbox: viewInbox })[S.view]();
+  $('#view').innerHTML = ({ work: viewWork, routines: viewRoutines, review: viewReview, inbox: viewInbox })[S.view]();
   const qEl = $('#q'); if (qEl && S._focusQ) { qEl.focus(); qEl.setSelectionRange(qEl.value.length, qEl.value.length); S._focusQ = false; }
 }
 
-function viewMine() {
-  const appr = myApprovals(), stages = myStages(), projs = myProjects(), tasks = myTasks();
-  const routs = myRoutines().filter(r => r.kind === 'checkoff').filter(r => { const s = routineState(r).status; return s !== 'On track'; });
-  const resp = myRoutines().filter(r => r.kind === 'responsibility');
-  const stageProjects = stages.map(s => proj(s.project_id)).filter(Boolean).filter(p => !projs.includes(p));
-  const sortT = arr => arr.sort((a, b) => (a.due || '9999') < (b.due || '9999') ? -1 : 1);
-  return `
-  <p class="muted small" style="margin:0 0 14px">Hi ${esc(S.me.name)}. Here's everything with your name on it.</p>
-  ${appr.length ? `<div class="card"><div class="card-head"><h2>Waiting on your approval</h2><span class="chip vio">${appr.length}</span></div>${appr.map(projectRow).join('')}</div>` : ''}
-  <div class="grid2">
-    <div class="card"><div class="card-head"><h2>My projects</h2><span class="chip">${projs.length + stageProjects.length}</span></div>
-      ${listOr([...projs, ...stageProjects], projectRow, 'No projects with your name on them right now.')}</div>
-    <div class="card"><div class="card-head"><h2>My tasks</h2><span class="chip">${tasks.length}</span></div>
-      ${listOr(sortT(tasks), taskRow, 'Nothing assigned to you. Nice.')}</div>
-  </div>
-  <div class="card"><div class="card-head"><h2>My routines due</h2><span class="chip">${routs.length}</span></div>
-    ${listOr(routs, routineRow, myRoutines().length ? 'All your routines are on track.' : 'No routines assigned to you yet.')}</div>
-  ${resp.length ? `<div class="card"><div class="card-head"><h2>My responsibilities</h2></div>${resp.map(routineRow).join('')}</div>` : ''}`;
+/* ---------- Work: projects and tasks in one list, shown 4 ways ---------- */
+// Each person's view choices are remembered on their device.
+const WORK_DEFAULT = () => ({ mode: 'week', scope: isAdmin() ? 'all' : 'mine', show: 'open' });
+function workPrefs() {
+  if (!S.work) { try { S.work = { ...WORK_DEFAULT(), ...JSON.parse(localStorage.getItem('gw-work-' + S.me.id) || '{}') }; } catch { S.work = WORK_DEFAULT(); } }
+  return S.work;
+}
+function setWork(k, v) { workPrefs()[k] = v; try { localStorage.setItem('gw-work-' + S.me.id, JSON.stringify(S.work)); } catch {} render(); }
+const STATUS_STAGE = { Intake: 'Not started', Ready: 'Not started', New: 'Not started', 'In progress': 'In progress', Blocked: 'Waiting on someone', 'Waiting on Grant': 'Waiting on someone', Review: 'In review', Done: 'Done', Parked: 'Done' };
+const stageOf = r => r.stage || STATUS_STAGE[r.status] || 'Not started';
+const isOpen = it => it.k === 'P' ? openP(it.r) : openT(it.r);
+// Only flags that need someone to act get a red tag; routine labels (P2, Intake, New, Normal) stay off the row.
+function attention(it) {
+  if (!isOpen(it)) return '';
+  const f = it.k === 'P' ? projectFlag(it.r) : taskFlag(it.r);
+  if (f === 'OVERDUE') return 'Overdue';
+  if (f.startsWith('BLOCKED')) return 'Blocked';
+  if (f === 'AWAITING APPROVAL') return 'Awaiting approval';
+  if (f === 'NEEDS OWNER' || (it.k === 'P' && !it.r.owner_id && !it.r.owner_label)) return 'Needs owner';
+  if (it.r.due === today()) return 'Due today';
+  return '';
+}
+function workItems() {
+  const w = workPrefs(), me = S.me.id;
+  const mineP = p => p.owner_id === me || p.approver_id === me || S.stages.some(s => s.project_id === p.id && s.owner_id === me && s.status === 'Active');
+  let P = S.projects, T = S.tasks;
+  if (w.scope === 'mine') { const ids = new Set(P.filter(mineP).map(p => p.id)); P = P.filter(p => ids.has(p.id)); T = T.filter(t => t.owner_id === me || ids.has(t.project_id)); }
+  let items = [...P.map(r => ({ k: 'P', id: r.id, r })), ...T.map(r => ({ k: 'T', id: r.id, r }))];
+  items = items.filter(it => w.show === 'all' ? true : w.show === 'done' ? !isOpen(it) : isOpen(it));
+  items = items.filter(it => matchQ(it.r.id, it.r.title, it.r.area, it.r.store, ownerOf(it.r), it.r.next_step, it.r.notes));
+  return items;
+}
+function workGroup(it) {
+  const w = workPrefs(), r = it.r;
+  if (w.mode === 'person') { const o = ownerOf(r); const i = S.people.findIndex(p => p.id === r.owner_id); return [o || 'No owner', i >= 0 ? i : o ? 500 : 999]; }
+  if (w.mode === 'area') return it.k === 'P' ? [r.area || 'Other', 0] : [r.store ? r.store : 'Other', 1];
+  if (attention(it)) return ['Needs attention', 0];
+  if (r.due && r.due <= addDays(today(), 7)) return ['Due this week', 1];
+  if (r.due) return ['Coming up', 2];
+  return ['No due date', 3];
+}
+const workSort = (a, b) => (a.r.due || '9999').localeCompare(b.r.due || '9999') || ((a.r.priority === 'P1' ? 0 : 1) - (b.r.priority === 'P1' ? 0 : 1)) || a.id.localeCompare(b.id);
+function workRow(it, kids = [], nested = false) {
+  const r = it.r, isP = it.k === 'P', a = attention(it);
+  const subs = isP ? S.tasks.filter(t => t.project_id === r.id) : [];
+  const open = S.openRows?.has(r.id);
+  const parent = !isP && r.project_id && !nested ? proj(r.project_id) : null;
+  const meta = [ownerOf(r) || 'No owner', r.due ? 'Due ' + fmtDay(r.due) : '', isP && subs.length ? `${subs.filter(t => t.status === 'Done').length}/${subs.length} tasks done` : '',
+    r.stage ? r.stage : '', !isP && r.store && workPrefs().mode !== 'area' ? r.store : '', parent ? 'in ' + parent.id : ''].filter(Boolean);
+  return `<div class="wrow${nested ? ' kid' : ''}" data-open-${isP ? 'project' : 'task'}="${esc(r.id)}">
+    ${kids.length ? `<button class="tog" data-toggle="${esc(r.id)}" aria-label="${open ? 'Hide' : 'Show'} tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="${open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'}"/></svg></button>` : '<span class="tog"></span>'}
+    <span class="tag ${isP ? 'proj' : 'task'}">${isP ? 'Project' : 'Task'}</span>
+    <div class="main"><div class="title">${esc(r.title)}</div><div class="meta">${meta.map(m => `<span>${esc(m)}</span>`).join('')}</div></div>
+    ${r.priority === 'P1' && isOpen(it) ? '<span class="chip warn">P1</span>' : ''}${a ? `<span class="chip ${a === 'Due today' ? 'acc' : a === 'Awaiting approval' ? 'vio' : 'bad'}">${a}</span>` : ''}
+  </div>${kids.length && open ? kids.map(k => workRow(k, [], true)).join('') : ''}`;
+}
+function workList(items) {
+  const keyOf = new Map(items.map(it => [it.k + it.id, workGroup(it)]));
+  const pIn = new Map(items.filter(i => i.k === 'P').map(i => [i.id, i]));
+  const kidsOf = {}, top = [];
+  for (const it of items) {
+    const par = it.k === 'T' && it.r.project_id && pIn.get(it.r.project_id);
+    if (par && keyOf.get('P' + par.id)[0] === keyOf.get('T' + it.id)[0]) (kidsOf[par.id] ||= []).push(it); else top.push(it);
+  }
+  const groups = {};
+  top.forEach(it => { const [g, o] = keyOf.get(it.k + it.id); (groups[g] ||= { o, items: [] }).items.push(it); });
+  const ordered = Object.entries(groups).sort((a, b) => a[1].o - b[1].o || a[0].localeCompare(b[0]));
+  if (!ordered.length) return `<div class="card empty">${workPrefs().scope === 'mine' ? 'Nothing with your name on it here. Switch to Everyone to see the whole team.' : 'Nothing here.'}</div>`;
+  return ordered.map(([g, { items: its }]) => `<div class="card"><div class="card-head"><h2>${esc(g)}</h2><span class="chip">${its.length}</span></div>
+    ${its.sort(workSort).map(it => workRow(it, (kidsOf[it.id] || []).sort(workSort))).join('')}</div>`).join('');
+}
+function workBoard(items) {
+  const w = workPrefs();
+  const cols = SHEET_STAGES.filter(s => s !== 'Done' || w.show !== 'open');
+  const card = it => { const r = it.r, a = attention(it), par = it.k === 'T' && r.project_id ? proj(r.project_id) : null;
+    const subs = it.k === 'P' ? S.tasks.filter(t => t.project_id === r.id) : [];
+    return `<div class="bcard" draggable="true" data-drag="${it.k}:${esc(r.id)}" data-open-${it.k === 'P' ? 'project' : 'task'}="${esc(r.id)}">
+      <div class="bhead"><span class="tag ${it.k === 'P' ? 'proj' : 'task'}">${it.k === 'P' ? 'Project' : 'Task'}</span>${a ? `<span class="chip ${a === 'Due today' ? 'acc' : a === 'Awaiting approval' ? 'vio' : 'bad'}">${a}</span>` : ''}</div>
+      <div class="title">${esc(r.title)}</div>
+      <div class="meta"><span>${esc(ownerOf(r) || 'No owner')}</span>${r.due ? `<span>Due ${fmtDay(r.due)}</span>` : ''}${subs.length ? `<span>${subs.length} tasks</span>` : ''}${par ? `<span>in ${esc(par.id)}</span>` : ''}</div></div>`; };
+  return `<p class="muted small" style="margin:0 0 8px">Columns match the sheet's Stage column. On a computer, drag a card to move it. On a phone, open it and change Stage.</p>
+  <div class="board">${cols.map(c => { const its = items.filter(it => stageOf(it.r) === c).sort(workSort);
+    return `<div class="bcol" data-drop="${esc(c)}"><div class="bcol-head"><span>${esc(c)}</span><span class="chip">${its.length}</span></div>${its.map(card).join('')}</div>`; }).join('')}</div>`;
+}
+function viewWork() {
+  const w = workPrefs(), appr = myApprovals(), items = workItems();
+  const routs = myRoutines().filter(r => r.kind === 'checkoff' && !['On track'].includes(routineState(r).status));
+  return `<div class="toolbar">${segBtns2('mode', [['week', 'This week'], ['person', 'By person'], ['board', 'Board'], ['area', 'By area / store']])}</div>
+  <div class="toolbar">${segBtns2('scope', [['mine', 'Mine'], ['all', 'Everyone']])}${segBtns2('show', [['open', 'Open'], ['done', 'Done'], ['all', 'All']])}</div>
+  <div class="toolbar">${searchBox()}<button class="btn" data-act="new-project">New project</button><button class="btn pri" data-act="quick-add">Add task</button></div>
+  ${appr.length ? `<div class="card"><div class="card-head"><h2>Waiting on your approval</h2><span class="chip vio">${appr.length}</span></div>${appr.map(p => workRow({ k: 'P', id: p.id, r: p })).join('')}</div>` : ''}
+  ${routs.length && w.scope === 'mine' ? `<div class="card"><div class="card-head"><h2>Your routines due</h2><span class="chip">${routs.length}</span></div>${routs.map(routineRow).join('')}</div>` : ''}
+  ${w.mode === 'board' ? workBoard(items) : workList(items)}`;
+}
+const segBtns2 = (key, opts) => `<div class="seg" data-wseg="${key}">${opts.map(([v, l]) => `<button type="button" data-val="${v}" class="${workPrefs()[key] === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+async function moveStage(spec, stage) {
+  const [k, id] = [spec[0], spec.slice(2)], table = k === 'P' ? 'projects' : 'tasks';
+  const row = (k === 'P' ? S.projects : S.tasks).find(x => x.id === id); if (!row || stageOf(row) === stage) return;
+  row.stage = stage; render();
+  try { await q(sb.from(table).update({ stage, change_note: `Moved to ${stage} on the board`, updated_via: 'app' }).eq('id', id)); toast(`${id} moved to ${stage}`); refresh(); }
+  catch (e) { toast(e.message); refresh(); }
 }
 
 function searchBox() { return `<input type="search" id="q" placeholder="Search" value="${esc(S.filters.q)}">`; }
 const matchQ = (...fields) => { const qq = S.filters.q.trim().toLowerCase(); return !qq || fields.some(f => String(f ?? '').toLowerCase().includes(qq)); };
 const segBtns = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, l]) => `<button type="button" data-val="${v}" class="${S.filters[key] === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-
-function viewProjects() {
-  const f = S.filters.projects;
-  let rows = S.projects.filter(p => f === 'all' ? true : f === 'done' ? !openP(p) : f === 'flagged' ? openP(p) && projectFlag(p) : openP(p));
-  rows = rows.filter(p => matchQ(p.id, p.title, p.area, pname(p.owner_id), p.next_step));
-  const order = { P1: 1, P2: 2, P3: 3 };
-  rows.sort((a, b) => (order[a.priority] || 9) - (order[b.priority] || 9) || (a.due || '9999').localeCompare(b.due || '9999') || a.id.localeCompare(b.id));
-  const byArea = {}; rows.forEach(p => (byArea[p.area || 'Other'] ||= []).push(p));
-  return `<div class="toolbar">${segBtns('projects', [['open', 'Open'], ['flagged', 'Flagged'], ['done', 'Done/Parked'], ['all', 'All']])}${searchBox()}
-    <button class="btn pri" data-act="new-project">New project</button></div>
-    ${!isAdmin() ? '<p class="muted small">You see projects you own, run a stage of, approve, or have a task in.</p>' : ''}
-    ${Object.keys(byArea).length ? Object.entries(byArea).map(([a, ps]) => `<div class="card"><div class="card-head"><h2>${esc(a)}</h2><span class="chip">${ps.length}</span></div>${ps.map(projectRow).join('')}</div>`).join('') : '<div class="card empty">No projects here.</div>'}`;
-}
-
-function viewTasks() {
-  const f = S.filters.tasks;
-  let rows = S.tasks.filter(t => f === 'all' ? true : f === 'done' ? !openT(t) : f === 'noowner' ? openT(t) && !t.owner_id && !t.owner_label : openT(t));
-  rows = rows.filter(t => matchQ(t.id, t.title, t.store, pname(t.owner_id), t.notes, t.type));
-  rows.sort((a, b) => (b.added || '').localeCompare(a.added || '') || a.id.localeCompare(b.id));
-  const byStore = {}; rows.forEach(t => (byStore[t.store || 'No store'] ||= []).push(t));
-  return `<div class="toolbar">${segBtns('tasks', [['open', 'Open'], ['noowner', 'Needs owner'], ['done', 'Done/Parked'], ['all', 'All']])}${searchBox()}
-    <button class="btn pri" data-act="quick-add">Add task</button></div>
-    ${Object.keys(byStore).length ? Object.entries(byStore).map(([s, ts]) => `<div class="card"><div class="card-head"><h2>${esc(s)}</h2><span class="chip">${ts.length}</span></div>${ts.map(taskRow).join('')}</div>`).join('') : '<div class="card empty">No tasks here.</div>'}`;
-}
 
 function viewRoutines() {
   const f = S.filters.routines;
@@ -653,6 +710,8 @@ function changePassword() {
 
 /* ---------- events ---------- */
 document.addEventListener('click', e => {
+  const tg = e.target.closest('[data-toggle]'); if (tg) { e.stopPropagation(); const id = tg.dataset.toggle; S.openRows.has(id) ? S.openRows.delete(id) : S.openRows.add(id); render(); return; }
+  const ws = e.target.closest('[data-wseg] button'); if (ws) { setWork(ws.closest('[data-wseg]').dataset.wseg, ws.dataset.val); return; }
   const t = e.target.closest('[data-view],[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');
   if (!t) return;
   if (t.dataset.routineDone) { e.stopPropagation(); routineDone(t.dataset.routineDone); return; }
@@ -668,6 +727,11 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => { if (e.target.id === 'q') { S.filters.q = e.target.value; S._focusQ = true; render(); } });
 $('#fab').onclick = () => quickAdd();
+// Board drag and drop (computer): drop a card on a column to change its Stage.
+document.addEventListener('dragstart', e => { const c = e.target.closest?.('[data-drag]'); if (c) { e.dataTransfer.setData('text/plain', c.dataset.drag); c.classList.add('dragging'); } });
+document.addEventListener('dragend', e => { e.target.closest?.('[data-drag]')?.classList.remove('dragging'); $$('.bcol.over').forEach(x => x.classList.remove('over')); });
+document.addEventListener('dragover', e => { const col = e.target.closest('[data-drop]'); if (col) { e.preventDefault(); $$('.bcol.over').forEach(x => x !== col && x.classList.remove('over')); col.classList.add('over'); } });
+document.addEventListener('drop', e => { const col = e.target.closest('[data-drop]'); if (!col) return; e.preventDefault(); col.classList.remove('over'); const spec = e.dataTransfer.getData('text/plain'); if (spec) moveStage(spec, col.dataset.drop); });
 $('#btnRefresh').onclick = () => refresh().then(() => toast('Up to date'));
 $('#btnSettings').onclick = () => openSettings();
 
@@ -699,7 +763,7 @@ async function showApp() {
   $('#authView').hidden = true; $('#appView').hidden = false;
   await refresh();
 }
-function showAuth() { S.me = null; $('#appView').hidden = true; $('#authView').hidden = false; closeModal(); }
+function showAuth() { S.me = null; S.work = null; $('#appView').hidden = true; $('#authView').hidden = false; closeModal(); }
 
 (async function init() {
   try { const th = localStorage.getItem('gw-theme'); if (th) document.documentElement.dataset.theme = th; } catch {}

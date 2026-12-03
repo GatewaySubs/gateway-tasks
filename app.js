@@ -887,7 +887,14 @@ async function showApp() {
   S.me = me;
   $('#authView').hidden = true; $('#appView').hidden = false;
   await refresh();
+  openFromHash();
 }
+// Links like .../gateway-tasks/#project/T-010 (used in Slack messages) open that project.
+function openFromHash() {
+  const m = decodeURIComponent(location.hash).match(/^#project\/(T-\d+)/i);
+  if (m && S.me) { history.replaceState(null, '', location.pathname); openProject(m[1].toUpperCase()); }
+}
+window.addEventListener('hashchange', openFromHash);
 function showAuth() { S.me = null; S.work = null; S.view = 'work'; S.pid = null; $('#appView').hidden = true; $('#authView').hidden = false; closeModal(); }
 
 (async function init() {

@@ -98,7 +98,7 @@ async function loadAll() {
   S.hidden = new Set(hid.map(h => h.kind + ':' + h.item_id)); S.notes = notes;
   S.inbox = isAdmin() ? await q(sb.from('inbox').select('*').eq('status', 'new').order('created_at', { ascending: false })) : [];
 }
-async function refresh() { try { await loadAll(); if (S.view === 'project') await loadPD(); render(); } catch (e) { toast(e.message); } }
+async function refresh() { S.justDone?.clear(); S.jdGroup = {}; try { await loadAll(); if (S.view === 'project') await loadPD(); render(); } catch (e) { toast(e.message); } }
 
 /* ---------- UI helpers ---------- */
 let toastT;
@@ -164,7 +164,7 @@ function taskRow(t) {
     <div class="title">${esc(t.title)}</div>
     <div class="meta">${prio(t.priority)} ${statusChip(t.status)} ${flagChip(taskFlag(t))}
       <span>${esc(ownerOf(t) || 'No owner')}</span>${t.store ? `<span>${esc(t.store)}</span>` : ''}${t.due ? `<span>Due ${fmtDay(t.due)}</span>` : ''}
-      ${t.project_id ? `<span>in ${esc(t.project_id)}</span>` : ''}</div></div></div>`;
+      ${t.project_id ? `<span>in ${esc(t.project_id)}</span>` : ''}</div></div>${doneBtn(t)}</div>`;
 }
 function routineRow(r) {
   const st = routineState(r);
@@ -174,6 +174,17 @@ function routineRow(r) {
       ${r.kind === 'checkoff' ? flagChip(st.status === 'On track' ? '' : st.status) : '<span class="chip">Responsibility</span>'}
       ${st.last ? `<span>Last ${fmtDay(st.last)}</span>` : ''}${st.next ? `<span>Next ${fmtDay(st.next)}</span>` : ''}</div></div>
     ${r.kind === 'checkoff' && (isAdmin() || r.owner_id === S.me.id) ? `<button class="btn sm" data-routine-done="${r.id}">Done</button>` : ''}</div>`;
+}
+const doneBtn = t => { const d = t.status === 'Done';
+  return `<button class="ckbtn${d ? ' on' : ''}" data-done-task="${esc(t.id)}" aria-label="${d ? 'Reopen task' : 'Mark task done'}" title="${d ? 'Done. Tap to reopen' : 'Mark done'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`; };
+async function toggleDone(id) {
+  const t = S.tasks.find(x => x.id === id); if (!t) return;
+  const done = t.status !== 'Done';
+  const upd = done ? { status: 'Done', stage: 'Done', updated_via: 'app' } : { status: 'In progress', stage: 'In progress', updated_via: 'app' };
+  (S.jdGroup ||= {})[id] ??= workGroup({ k: 'T', id, r: t });
+  const prev = { status: t.status, stage: t.stage }; Object.assign(t, upd); (S.justDone ||= new Set()); done ? S.justDone.add(id) : S.justDone.delete(id); render();
+  try { await q(sb.from('tasks').update(upd).eq('id', id)); toast(done ? 'Marked done' : 'Reopened'); }
+  catch (e) { Object.assign(t, prev); render(); toast(e.message); }
 }
 const listOr = (items, fn, empty) => items.length ? items.map(fn).join('') : `<div class="empty">${empty}</div>`;
 
@@ -234,12 +245,13 @@ function workItems() {
   if (w.scope === 'mine') { const ids = new Set(P.filter(mineP).map(p => p.id)); P = P.filter(p => ids.has(p.id)); T = T.filter(t => t.owner_id === me || ids.has(t.project_id)); }
   let items = [...P.map(r => ({ k: 'P', id: r.id, r })), ...T.map(r => ({ k: 'T', id: r.id, r }))];
   const hid = it => isHidden(it.k === 'P' ? 'project' : 'task', it.id);
-  items = items.filter(it => w.show === 'hidden' ? hid(it) : !hid(it) && (w.show === 'all' ? true : w.show === 'done' ? !isOpen(it) : isOpen(it)));
+  items = items.filter(it => w.show === 'hidden' ? hid(it) : !hid(it) && (w.show === 'all' ? true : w.show === 'done' ? !isOpen(it) : isOpen(it) || S.justDone?.has(it.id)));
   items = items.filter(it => matchQ(it.r.id, it.r.title, it.r.area, it.r.store, ownerOf(it.r), it.r.next_step, it.r.notes));
   return items;
 }
 function workGroup(it) {
   const w = workPrefs(), r = it.r;
+  if (S.justDone?.has(it.id) && S.jdGroup?.[it.id]) return S.jdGroup[it.id];
   if (w.mode === 'person') { const o = ownerOf(r); const i = S.people.findIndex(p => p.id === r.owner_id); return [o || 'No owner', i >= 0 ? i : o ? 500 : 999]; }
   if (w.mode === 'area') return it.k === 'P' ? [r.area || 'Other', 0] : [r.store ? r.store : 'Other', 1];
   if (attention(it)) return ['Needs attention', 0];
@@ -258,8 +270,8 @@ function workRow(it, kids = [], nested = false) {
   return `<div class="wrow${nested ? ' kid' : ''}" data-open-${isP ? 'project' : 'task'}="${esc(r.id)}">
     ${kids.length ? `<button class="tog" data-toggle="${esc(r.id)}" aria-label="${open ? 'Hide' : 'Show'} tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="${open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'}"/></svg></button>` : '<span class="tog"></span>'}
     <span class="tag ${isP ? 'proj' : 'task'}">${isP ? 'Project' : 'Task'}</span>
-    <div class="main"><div class="title">${esc(r.title)}</div><div class="meta">${meta.map(m => `<span>${esc(m)}</span>`).join('')}</div></div>
-    ${r.priority === 'P1' && isOpen(it) ? '<span class="chip warn">P1</span>' : ''}${a ? `<span class="chip ${a === 'Due today' ? 'acc' : a === 'Awaiting approval' ? 'vio' : 'bad'}">${a}</span>` : ''}
+    <div class="main"><div class="title${!isP && r.status === 'Done' ? ' struck' : ''}">${esc(r.title)}</div><div class="meta">${meta.map(m => `<span>${esc(m)}</span>`).join('')}</div></div>
+    ${r.priority === 'P1' && isOpen(it) ? '<span class="chip warn">P1</span>' : ''}${a ? `<span class="chip ${a === 'Due today' ? 'acc' : a === 'Awaiting approval' ? 'vio' : 'bad'}">${a}</span>` : ''}${isP ? '' : doneBtn(r)}
   </div>${kids.length && open ? kids.map(k => workRow(k, [], true)).join('') : ''}`;
 }
 function workList(items) {
@@ -590,7 +602,7 @@ function viewProject() {
         return `<div class="ptask ${openT(t) ? '' : 'closed'}"><div class="ptask-h">
           <button class="tog" data-ptog="${esc(t.id)}" aria-label="${open ? 'Hide' : 'Show'} to-dos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="${open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'}"/></svg></button>
           <div class="main" data-open-task="${esc(t.id)}"><div class="title">${esc(t.title)}</div><div class="meta"><span>${esc(ownerOf(t) || 'No owner')}</span>${t.due ? `<span>Due ${fmtDay(t.due)}</span>` : ''}<span>${td.filter(c => c.done).length}/${td.length} to-dos</span>${t.status === 'Done' ? '<span>Done</span>' : ''}${isHidden('task', t.id) ? '<span>hidden on your screens</span>' : ''}</div></div>
-          ${f ? `<span class="chip ${f === 'Due today' ? 'acc' : 'bad'}">${f}</span>` : ''}</div>
+          ${f ? `<span class="chip ${f === 'Due today' ? 'acc' : 'bad'}">${f}</span>` : ''}${doneBtn(t)}</div>
           ${open ? `<div class="ptask-todos">${td.map(todoRow).join('')}${addTodo({ task_id: t.id }, 'Add a to-do, then press enter')}</div>` : ''}</div>`; }).join('') || '<div class="empty">No tasks yet.</div>'}
       <div class="addline"><input data-pg-addtask placeholder="Add a task, then press enter" enterkeyhint="done"></div>
       <p class="tiny muted" style="margin:6px 0 0">New tasks go to ${esc(pname(active?.owner_id || p.owner_id) || 'nobody yet')}. Tap a task to change its owner, due date or details.</p></div>
@@ -836,6 +848,7 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-notes-read]')) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('person_id', S.me.id).is('read_at', null)).then(refresh).catch(err => toast(err.message)); return; }
   const nt = e.target.closest('[data-note]'); if (nt) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('id', nt.dataset.note)).catch(() => {}); S.notes = S.notes.filter(n => String(n.id) !== nt.dataset.note); openProject(nt.dataset.proj); return; }
   const tg = e.target.closest('[data-toggle]'); if (tg) { e.stopPropagation(); const id = tg.dataset.toggle; S.openRows.has(id) ? S.openRows.delete(id) : S.openRows.add(id); render(); return; }
+  const dn = e.target.closest('[data-done-task]'); if (dn) { e.stopPropagation(); e.preventDefault(); toggleDone(dn.dataset.doneTask); return; }
   const ws = e.target.closest('[data-wseg] button'); if (ws) { setWork(ws.closest('[data-wseg]').dataset.wseg, ws.dataset.val); return; }
   const t = e.target.closest('[data-view],[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');
   if (!t) return;

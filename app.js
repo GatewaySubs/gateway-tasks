@@ -581,13 +581,13 @@ function viewProject() {
     ${p.next_step || p.blocked_by ? `<dl class="kv small" style="margin-top:10px">${p.next_step ? `<dt>Next step</dt><dd>${esc(p.next_step)}</dd>` : ''}${p.blocked_by ? `<dt>Blocked by</dt><dd>${esc(p.blocked_by)}</dd>` : ''}</dl>` : ''}
     ${isApprover ? `<div class="notice info" style="margin-top:12px">Waiting on ${p.approver_id === S.me.id ? 'your' : esc(pname(p.approver_id)) + "'s"} approval.
       <div class="btnrow"><button type="button" class="btn sm pri" data-approve="approved">Approve</button><button type="button" class="btn sm" data-approve="changes">Send back with changes</button></div></div>` : ''}
-    ${isAdmin() && p.status === 'Review' && p.approval_status !== 'pending' && !p.closed_on ? `<div class="notice ok" style="margin-top:12px">Ready to close. <button type="button" class="btn sm pri" data-close-project>Close it today</button></div>` : ''}
+    ${completeBar(p, { canAdvance, next, hasReport, subs })}
   </div>
 
   <div class="card"><div class="card-head"><h2>Stages</h2><span class="muted small">${active ? 'Now with ' + esc(pname(active.owner_id) || active.name) : ''}</span></div>
     ${stages.length ? `<div class="stagebar">${stages.map(s => `<div class="sb ${s.status}"><b>${s.ord}. ${esc(s.name)}</b><span>${esc(pname(s.owner_id) || 'no owner')}</span></div>`).join('')}</div>`
       : `<div class="empty">No stages yet.${isAdmin() ? ' Add stages if this project moves between people (for example Plan, Build, Test, Approve).' : ''}</div>`}
-    <div class="btnrow">${p.status !== 'Done' && canAdvance && active && p.approval_status !== 'pending' ? `<button type="button" class="btn sm ${openCl ? '' : 'pri'}" data-advance ${p.needs_report && !hasReport ? 'disabled title="Upload the report first"' : ''}>${finishLabel}</button>` : ''}
+    <div class="btnrow">${p.status !== 'Done' && canAdvance && active && next && p.approval_status !== 'pending' ? `<button type="button" class="btn sm ${openCl ? '' : 'pri'}" data-advance ${p.needs_report && !hasReport ? 'disabled title="Upload the report first"' : ''}>${finishLabel}</button>` : ''}
       ${isAdmin() ? `<button type="button" class="btn sm ghost" data-edit-stages>${stages.length ? 'Edit stages' : 'Add stages'}</button>` : ''}</div>
     ${p.needs_report && !hasReport ? '<p class="small muted" style="margin:8px 0 0">A report is required before this can be finished. Upload it under Files.</p>' : ''}</div>
 
@@ -632,6 +632,8 @@ function wireProjectPage() {
     if ('pgEdit' in d) return editProject(p.id);
     if ('advance' in d) return advanceProject(p, stages, (S.pd?.cl || []).filter(c => !c.done).length);
     if ('editStages' in d) return editStages(p, stages);
+    if ('completeProject' in d) return completeProject(p, stages);
+    if ('reopenProject' in d) return reopenProject(p, stages);
     if (d.approve) return decideApproval(p, d.approve);
     if ('closeProject' in d) return pgAct(async () => { await q(sb.from('projects').update({ status: 'Done', closed_on: today(), updated_via: 'app' }).eq('id', p.id)); toast('Closed'); });
     if (d.ptog) { e.stopPropagation(); S.ptOpen.has(d.ptog) ? S.ptOpen.delete(d.ptog) : S.ptOpen.add(d.ptog); render(); return; }
@@ -705,6 +707,40 @@ async function toggleHidden(spec) {
   closeModal(); refresh();
 }
 
+function completeBar(p, { canAdvance, next, hasReport, subs }) {
+  const ck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px;vertical-align:-3px;margin-right:6px"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  const mayReopen = isAdmin() || p.owner_id === S.me.id;
+  if (p.status === 'Done') return `<div class="notice ok pg-complete">${ck}Completed${p.closed_on ? ' ' + fmtDay(p.closed_on) : ''}${mayReopen ? '<button type="button" class="btn sm ghost" data-reopen-project>Reopen</button>' : ''}</div>`;
+  if (p.approval_status === 'pending') return '';
+  if (p.status === 'Review') return isAdmin()
+    ? `<div class="notice ok pg-complete">Marked complete. Confirm to close it.<span class="spacer"></span><button type="button" class="btn sm" data-reopen-project>Not done yet</button><button type="button" class="btn sm pri" data-close-project>${ck}Close it today</button></div>`
+    : `<div class="notice ok pg-complete">${ck}Marked complete. An admin will confirm and close it.${mayReopen ? '<button type="button" class="btn sm ghost" data-reopen-project>Undo</button>' : ''}</div>`;
+  if (!canAdvance || next) return '';
+  const blocked = p.needs_report && !hasReport;
+  const label = p.approver_id ? `Mark complete and send to ${esc(pname(p.approver_id))}` : isAdmin() ? 'Mark project complete' : 'Mark project complete';
+  return `<div class="pg-complete-row"><button type="button" class="btn pri" data-complete-project ${blocked ? 'disabled title="Upload the report first"' : ''}>${ck}${label}</button>
+    ${blocked ? '<span class="small muted">Upload the report under Files first.</span>' : subs.some(openT) ? `<span class="small muted">${subs.filter(openT).length} task(s) still open</span>` : ''}</div>`;
+}
+async function completeProject(p, stages) {
+  const cl = S.pd?.cl || [], openCl = cl.filter(c => !c.done).length, openTasks = S.tasks.filter(t => t.project_id === p.id && openT(t)).length;
+  const left = [openTasks ? `${openTasks} task(s)` : '', openCl ? `${openCl} checklist item(s)` : ''].filter(Boolean).join(' and ');
+  if (left && !confirm(`${left} still open. Mark the project complete anyway?`)) return;
+  if (p.approver_id || !isAdmin()) return advanceProject(p, stages, 0);
+  try {
+    const active = stages.find(s => s.status === 'Active');
+    if (active) await q(sb.from('project_stages').update({ status: 'Done' }).eq('id', active.id));
+    await q(sb.from('projects').update({ status: 'Done', closed_on: today(), updated_via: 'app' }).eq('id', p.id));
+    toast('Project complete'); await refresh(); openProject(p.id);
+  } catch (e) { toast(e.message); }
+}
+async function reopenProject(p, stages) {
+  try {
+    await q(sb.from('projects').update({ status: 'In progress', closed_on: null, approval_status: 'none', updated_via: 'app' }).eq('id', p.id));
+    const last = stages.at(-1);
+    if (last && !stages.some(s => s.status === 'Active')) await q(sb.from('project_stages').update({ status: 'Active', finished_at: null }).eq('id', last.id));
+    toast('Reopened'); await refresh(); openProject(p.id);
+  } catch (e) { toast(e.message); }
+}
 async function advanceProject(p, stages, openCl) {
   if (openCl && !confirm(`${openCl} checklist item(s) are still open. Finish anyway?`)) return;
   try {

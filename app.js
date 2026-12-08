@@ -406,6 +406,9 @@ function quickAdd(prefill = {}) {
   }, { submitLabel: 'Add task' });
 }
 
+const projSteps = pid => S.stages.filter(s => s.project_id === pid).sort((a, b) => a.ord - b.ord);
+const stepOpts = (pid, val) => opt('', 'No step', val) + projSteps(pid).map(s => opt(s.id, `${s.ord}. ${s.name}${s.owner_id ? ' (' + pname(s.owner_id) + ')' : ''}`, val)).join('');
+const stepFor = (pid, sid) => sid && projSteps(pid).some(s => s.id === sid) ? sid : null;
 async function openTask(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   const [checklist, files, acts] = await Promise.all([
@@ -421,7 +424,7 @@ async function openTask(id) {
     <div class="fields three">${F.people('owner_id', 'Owner', t.owner_id)}${F.select('status', 'Status', TASK_STATUSES, t.status, false)}${F.date('due', 'Due', t.due)}</div>
     ${!t.owner_id && t.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(t.owner_label)}</b>. Pick one person above to replace it.</p>` : ''}
     <div class="fields three">${F.select('priority', 'Priority', list('Micro priority'), t.priority, false)}${F.select('store', 'Store', list('Store'), t.store)}${F.select('type', 'Type', list('Micro type'), t.type)}</div>
-    ${F.select('project_id', 'Part of project', S.projects.map(p => [p.id, `${p.id} ${p.title.slice(0, 60)}`]), t.project_id)}
+    <div class="fields two">${F.select('project_id', 'Part of project', S.projects.map(p => [p.id, `${p.id} ${p.title.slice(0, 60)}`]), t.project_id)}<div class="field" data-step-field><label>Step</label><select name="stage_id">${stepOpts(t.project_id, t.stage_id)}</select></div></div>
     ${F.area('notes', 'Next step / notes', t.notes)}${F.text('blocked_by', 'Blocked by / needs', t.blocked_by)}
     ${F.area('user_notes', 'Notes (add yours here)', t.user_notes)}<div class="fields two">${F.people('waiting_on_id', 'Waiting on (who)', t.waiting_on_id)}${F.select('progress', 'Progress', PROGRESS, t.progress)}</div>
     ${!t.waiting_on_id && t.waiting_on_label ? `<p class="small muted">Waiting on, from the sheet: <b>${esc(t.waiting_on_label)}</b>.</p>` : ''}
@@ -435,14 +438,18 @@ async function openTask(id) {
   async fd => {
     const due = nz(fd.get('due'));
     const upd = { title: fd.get('title').trim(), owner_id: nz(fd.get('owner_id')), status: fd.get('status'), due, priority: fd.get('priority'),
-      store: nz(fd.get('store')), type: nz(fd.get('type')), project_id: nz(fd.get('project_id')), notes: nz(fd.get('notes')), blocked_by: nz(fd.get('blocked_by')),
+      store: nz(fd.get('store')), type: nz(fd.get('type')), project_id: nz(fd.get('project_id')), stage_id: stepFor(nz(fd.get('project_id')), nz(fd.get('stage_id'))), notes: nz(fd.get('notes')), blocked_by: nz(fd.get('blocked_by')),
       user_notes: nz(fd.get('user_notes')), progress: nz(fd.get('progress')), ...waitingUpd(fd, t),
       change_note: nz(fd.get('change_note')), updated_via: 'app' };
     if (isAdmin()) upd.closed_on = nz(fd.get('closed_on'));
     if (t.due && due !== t.due && !upd.change_note) { toast('You moved the due date. Add a reason in "Why are you changing this?"'); return true; }
     await q(sb.from('tasks').update(upd).eq('id', id));
     toast('Saved');
-  });
+  }, { onOpen: form => {
+    // The Step list follows the project picked; it hides when that project has no steps.
+    const sync = () => { const pid = form.project_id.value, sel = form.stage_id; sel.innerHTML = stepOpts(pid, sel.value); $('[data-step-field]', form).hidden = !S.stages.some(s => s.project_id === pid); };
+    form.project_id.addEventListener('change', sync); sync();
+  } });
   wireDetail(t.id, 'task');
 }
 

@@ -235,6 +235,11 @@ function workPrefs() {
 function setWork(k, v) { workPrefs()[k] = v; try { localStorage.setItem('gw-work-' + S.me.id, JSON.stringify(S.work)); } catch {} render(); }
 const stageOf = r => r.status; // the board's columns are the status list
 const isOpen = it => it.k === 'P' ? openP(it.r) : openT(it.r);
+// Done and Parked items stay on the workflow for 48 hours, then leave it (Hudi, Dec 8). They stay under Done and on their project page.
+const ARCHIVE_MS = 48 * 3600e3;
+const archivedR = r => !!r.finished_at && Date.parse(r.finished_at) <= Date.now() - ARCHIVE_MS;
+const finishedFold = (key, rows, html) => { if (!rows.length) return ''; const o = S.openRows.has(key);
+  return `<button type="button" class="btn sm ghost fold-fin" data-toggle="${esc(key)}">${o ? 'Hide' : 'Show'} ${rows.length} finished more than 2 days ago</button>${o ? rows.map(html).join('') : ''}`; };
 // Only flags that need someone to act get a red tag; routine labels (P2, Not started, Normal) stay off the row.
 function attention(it) {
   if (!isOpen(it)) return '';
@@ -253,7 +258,7 @@ function workItems() {
   if (w.scope === 'mine') { const ids = new Set(P.filter(mineP).map(p => p.id)); P = P.filter(p => ids.has(p.id)); T = T.filter(t => t.owner_id === me || ids.has(t.project_id)); }
   let items = [...P.map(r => ({ k: 'P', id: r.id, r })), ...T.map(r => ({ k: 'T', id: r.id, r }))];
   const hid = it => isHidden(it.k === 'P' ? 'project' : 'task', it.id);
-  items = items.filter(it => w.show === 'hidden' ? hid(it) : !hid(it) && (w.show === 'all' ? true : w.show === 'done' ? !isOpen(it) : isOpen(it) || S.justDone?.has(it.id)));
+  items = items.filter(it => w.show === 'hidden' ? hid(it) : !hid(it) && (w.show === 'all' ? true : w.show === 'done' ? !isOpen(it) : isOpen(it) || S.justDone?.has(it.id) || !archivedR(it.r)));
   items = items.filter(it => matchQ(it.r.id, it.r.title, it.r.area, it.r.store, ownerOf(it.r), it.r.next_step, it.r.notes));
   return items;
 }
@@ -670,7 +675,8 @@ function viewProject() {
 
   ${p.is_big ? (() => { const ks = S.projects.filter(x => x.parent_id === p.id).sort((a, b) => (openP(b) - openP(a)) || (a.due || '9999').localeCompare(b.due || '9999') || a.id.localeCompare(b.id));
     return `<div class="card"><div class="card-head"><h2>Sub-projects</h2><span class="chip">${ks.filter(x => x.status === 'Done').length}/${ks.length} done</span><button type="button" class="btn sm" data-pg-addsub>+ Add sub-project</button></div>
-      ${ks.map(x => workRow({ k: 'P', id: x.id, r: x })).join('') || '<div class="empty">No sub-projects yet. Add one, or open a project and set "Part of big project".</div>'}</div>`; })() : ''}
+      ${ks.filter(x => !archivedR(x)).map(x => workRow({ k: 'P', id: x.id, r: x })).join('') || (ks.length ? '' : '<div class="empty">No sub-projects yet. Add one, or open a project and set "Part of big project".</div>')}
+      ${finishedFold('arch:' + p.id, ks.filter(archivedR), x => workRow({ k: 'P', id: x.id, r: x }))}</div>`; })() : ''}
   ${p.is_big && !stages.length ? '' : `<div class="card"><div class="card-head"><h2>Stages</h2><span class="muted small">${active ? 'Now with ' + esc(pname(active.owner_id) || active.name) : ''}</span></div>
     ${stages.length ? `<div class="stagebar">${stages.map(s => `<div class="sb ${s.status}"><b>${s.ord}. ${esc(s.name)}</b><span>${esc(pname(s.owner_id) || 'no owner')}${s.due ? ' · ' + fmtDay(s.due) : ''}</span></div>`).join('')}</div>`
       : `<div class="empty">No stages yet.${isAdmin() ? ' Add stages if this project moves between people (for example Plan, Build, Test, Approve).' : ''}</div>`}
@@ -687,10 +693,10 @@ function viewProject() {
     <div class="card"><div class="card-head"><h2>${stages.length ? 'Steps and to-dos' : 'Tasks'}</h2><span class="chip">${subs.filter(t => t.status === 'Done').length}/${subs.length} done</span></div>
       ${stages.length ? stages.map(s => { const ts = subs.filter(t => t.stage_id === s.id);
           return `<div class="pstep ${s.status}"><div class="pstep-h"><b>${s.ord}. ${esc(s.name)}</b><span class="muted small">${esc(pname(s.owner_id) || 'no owner')}${s.due ? ' · due ' + fmtDay(s.due) : ''}${s.status === 'Active' ? ' · now' : s.status === 'Done' ? ' · finished' : ''}</span><span class="chip">${ts.filter(t => t.status === 'Done').length}/${ts.length}</span></div>
-            ${ts.map(ptaskHtml).join('')}
+            ${ts.filter(t => !archivedR(t)).map(ptaskHtml).join('')}${finishedFold('arch:' + s.id, ts.filter(archivedR), ptaskHtml)}
             <div class="addline"><input data-pg-addtask="${s.id}" placeholder="Add a to-do to ${esc(s.name)}, then press enter" enterkeyhint="done"></div></div>`; }).join('')
-          + (subs.some(t => !stages.some(s => s.id === t.stage_id)) ? `<div class="pstep"><div class="pstep-h"><b>Other tasks</b><span class="muted small">not tied to a step</span></div>${subs.filter(t => !stages.some(s => s.id === t.stage_id)).map(ptaskHtml).join('')}</div>` : '')
-        : (subs.map(ptaskHtml).join('') || '<div class="empty">No tasks yet.</div>') + `<div class="addline"><input data-pg-addtask="" placeholder="Add a task, then press enter" enterkeyhint="done"></div>`}
+          + (subs.some(t => !stages.some(s => s.id === t.stage_id)) ? `<div class="pstep"><div class="pstep-h"><b>Other tasks</b><span class="muted small">not tied to a step</span></div>${(o => o.filter(t => !archivedR(t)).map(ptaskHtml).join('') + finishedFold('arch:other:' + p.id, o.filter(archivedR), ptaskHtml))(subs.filter(t => !stages.some(s => s.id === t.stage_id)))}</div>` : '')
+        : (subs.filter(t => !archivedR(t)).map(ptaskHtml).join('') || (subs.length ? '' : '<div class="empty">No tasks yet.</div>')) + finishedFold('archt:' + p.id, subs.filter(archivedR), ptaskHtml) + `<div class="addline"><input data-pg-addtask="" placeholder="Add a task, then press enter" enterkeyhint="done"></div>`}
       <p class="tiny muted" style="margin:6px 0 0">${stages.length ? "New to-dos go to that step's owner." : `New tasks go to ${esc(pname(p.owner_id) || 'nobody yet')}.`} Tap one to change its owner, due date or details.</p></div>
 
     <div class="card"><div class="card-head"><h2>Files</h2></div>

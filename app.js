@@ -227,7 +227,7 @@ function render() {
 
 /* ---------- Work: projects and tasks in one list, shown 4 ways ---------- */
 // Each person's view choices are remembered on their device.
-const WORK_DEFAULT = () => ({ mode: 'week', scope: isAdmin() ? 'all' : 'mine', show: 'open' });
+const WORK_DEFAULT = () => ({ mode: 'project', scope: isAdmin() ? 'all' : 'mine', show: 'open' });
 function workPrefs() {
   if (!S.work) { try { S.work = { ...WORK_DEFAULT(), ...JSON.parse(localStorage.getItem('gw-work-' + S.me.id) || '{}') }; } catch { S.work = WORK_DEFAULT(); } }
   return S.work;
@@ -268,16 +268,16 @@ function workGroup(it) {
   return ['No due date', 3];
 }
 const workSort = (a, b) => (a.r.due || '9999').localeCompare(b.r.due || '9999') || ((a.r.priority === 'P1' ? 0 : 1) - (b.r.priority === 'P1' ? 0 : 1)) || a.id.localeCompare(b.id);
-function workRow(it, kids = [], nested = false) {
+function workRow(it, kids = [], nested = false, inSec = false) {
   const r = it.r, isP = it.k === 'P', a = attention(it);
   const subs = isP ? S.tasks.filter(t => t.project_id === r.id) : [];
   const open = S.openRows?.has(r.id);
-  const parent = !isP && r.project_id && !nested ? proj(r.project_id) : null;
+  const parent = !isP && r.project_id && !nested && !inSec ? proj(r.project_id) : null;
   const meta = [ownerOf(r) || 'No owner', r.due ? 'Due ' + fmtDay(r.due) : '', isP && subs.length ? `${subs.filter(t => t.status === 'Done').length}/${subs.length} tasks done` : '',
-    ['In progress', 'In review'].includes(r.status) ? r.status : '', !isP && r.store && workPrefs().mode !== 'area' ? r.store : '', parent ? 'in ' + parent.id : ''].filter(Boolean);
+    (isP ? ['In progress', 'In review', 'Waiting on', 'Done', 'Parked'] : ['In progress', 'In review']).includes(r.status) ? r.status : '', !isP && r.store && workPrefs().mode !== 'area' ? r.store : '', parent ? 'in ' + parent.id : ''].filter(Boolean);
   return `<div class="wrow${nested ? ' kid' : ''}" data-open-${isP ? 'project' : 'task'}="${esc(r.id)}">
     ${kids.length ? `<button class="tog" data-toggle="${esc(r.id)}" aria-label="${open ? 'Hide' : 'Show'} tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="${open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'}"/></svg></button>` : '<span class="tog"></span>'}
-    <span class="tag ${isP ? 'proj' : 'task'}">${isP ? 'Project' : 'Task'}</span>
+    <span class="tag ${isP ? (r.is_big ? 'big' : 'proj') : 'task'}">${isP ? (r.is_big ? 'Big project' : 'Project') : 'Task'}</span>
     <div class="main"><div class="title${!isP && r.status === 'Done' ? ' struck' : ''}">${esc(r.title)}</div><div class="meta">${meta.map(m => `<span>${esc(m)}</span>`).join('')}</div></div>
     ${r.priority === 'P1' && isOpen(it) ? '<span class="chip warn">P1</span>' : ''}${a ? `<span class="chip ${a === 'Due today' ? 'acc' : a === 'Awaiting approval' ? 'vio' : 'bad'}">${a}</span>` : ''}${isP ? '' : doneBtn(r)}
   </div>${kids.length && open ? kids.map(k => workRow(k, [], true)).join('') : ''}`;
@@ -297,6 +297,35 @@ function workList(items) {
   return ordered.map(([g, { items: its }]) => `<div class="card"><div class="card-head"><h2>${esc(g)}</h2><span class="chip">${its.length}</span></div>
     ${its.sort(workSort).map(it => workRow(it, (kidsOf[it.id] || []).sort(workSort))).join('')}</div>`).join('');
 }
+// "By project": each big project is a section; its sub-projects (with their tasks) and tasks filed straight under it sit inside.
+const bigs = () => S.projects.filter(p => p.is_big).sort((a, b) => a.id.localeCompare(b.id));
+const bigOf = it => { const r = it.r;
+  if (it.k === 'P') return r.is_big ? r.id : (r.parent_id || null);
+  const p = r.project_id && proj(r.project_id); return !p ? null : p.is_big ? p.id : (p.parent_id || null); };
+function workByProject(items) {
+  const pIn = new Map(items.filter(i => i.k === 'P').map(i => [i.id, i]));
+  const kids = {}, sec = {}; const at = k => (sec[k] ||= { subs: [], tasks: [] });
+  for (const it of items) {
+    if (it.k === 'P' && it.r.is_big) { at(it.id); continue; }
+    const b = bigOf(it) || '';
+    if (it.k === 'P') at(b).subs.push(it);
+    else if (it.r.project_id && pIn.has(it.r.project_id) && !proj(it.r.project_id)?.is_big) (kids[it.r.project_id] ||= []).push(it);
+    else at(b).tasks.push(it);
+  }
+  const body = ({ subs, tasks }) => subs.sort(workSort).map(it => workRow(it, (kids[it.id] || []).sort(workSort))).join('')
+    + (tasks.length ? `${subs.length ? '<div class="subhead">Tasks</div>' : ''}${tasks.sort(workSort).map(it => workRow(it, [], false, true)).join('')}` : '')
+    || '<div class="empty">Nothing here for this view.</div>';
+  // Sections start folded so the page reads as a list of big projects; the arrow opens one. Searching opens them all.
+  const chev = o => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="${o ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'}"/></svg>`;
+  const isOpenSec = k => !!S.filters.q.trim() || S.openRows.has('big:' + k);
+  const count = k => { const x = sec[k]; return x.subs.length + x.tasks.length; };
+  const out = bigs().filter(b => sec[b.id]).map(b => { const all = S.projects.filter(x => x.parent_id === b.id && x.status !== 'Parked'), done = all.filter(x => x.status === 'Done').length, o = isOpenSec(b.id);
+    const meta = [ownerOf(b) || 'No owner', all.length ? `${done}/${all.length} sub-projects done` : '', b.due ? 'Due ' + fmtDay(b.due) : ''].filter(Boolean);
+    return `<div class="card bigcard${o ? '' : ' folded'}"><div class="card-head big-head"><button class="tog" data-toggle="big:${esc(b.id)}" aria-label="${o ? 'Fold' : 'Open'} ${esc(b.title)}">${chev(o)}</button><div class="main" data-open-project="${esc(b.id)}"><h2>${esc(b.title)}</h2><div class="meta">${meta.map(m => `<span>${esc(m)}</span>`).join('')}</div></div><span class="chip">${count(b.id)}</span></div>${o ? body(sec[b.id]) : ''}</div>`; });
+  if (sec['']) { const o = isOpenSec(''); out.push(`<div class="card bigcard${o ? '' : ' folded'}"><div class="card-head big-head"><button class="tog" data-toggle="big:" aria-label="${o ? 'Fold' : 'Open'}">${chev(o)}</button><div class="main"><h2>Not in a big project yet</h2><div class="meta"><span>Open one and set "Part of big project" to file it</span></div></div><span class="chip">${count('')}</span></div>${o ? body(sec['']) : ''}</div>`); }
+  return out.join('') || `<div class="card empty">${workPrefs().scope === 'mine' ? 'Nothing with your name on it here. Switch to Everyone to see the whole team.' : 'Nothing here.'}</div>`;
+}
+const bigOpts = (exceptId) => bigs().filter(b => b.id !== exceptId).map(b => [b.id, `${b.id} ${b.title.length > 60 ? b.title.slice(0, 58) + '…' : b.title}`]);
 function workBoard(items) {
   const w = workPrefs();
   const cols = STATUSES.filter(s => !['Done', 'Parked'].includes(s) || !['open', 'hidden'].includes(w.show) || items.some(it => stageOf(it.r) === s));
@@ -313,14 +342,14 @@ function workBoard(items) {
 function viewWork() {
   const w = workPrefs(), appr = myApprovals(), items = workItems();
   const routs = myRoutines().filter(r => r.kind === 'checkoff' && !['On track'].includes(routineState(r).status));
-  return `<div class="toolbar">${segBtns2('mode', [['week', 'This week'], ['person', 'By person'], ['board', 'Board'], ['area', 'By area / store']])}</div>
+  return `<div class="toolbar">${segBtns2('mode', [['project', 'By project'], ['week', 'This week'], ['person', 'By person'], ['board', 'Board'], ['area', 'By area / store']])}</div>
   <div class="toolbar">${segBtns2('scope', [['mine', 'Mine'], ['all', 'Everyone']])}${segBtns2('show', [['open', 'Open'], ['done', 'Done'], ['all', 'All'], ['hidden', 'Hidden']])}</div>
   <div class="toolbar">${searchBox()}<button class="btn" data-act="new-project">New project</button><button class="btn pri" data-act="quick-add">Add task</button></div>
   ${S.notes?.length ? `<div class="card"><div class="card-head"><h2>Mentioned you</h2><span class="chip vio">${S.notes.length}</span><button class="btn sm ghost" data-notes-read>Mark all read</button></div>
     ${S.notes.map(n => `<div class="wrow" data-note="${n.id}" data-proj="${esc(n.project_id)}"><span class="tag proj">${esc(n.project_id)}</span><div class="main"><div class="title">${esc(pname(n.from_id))}: ${esc(n.body)}</div><div class="meta"><span>${esc(proj(n.project_id)?.title || '')}</span><span>${fmtTs(n.created_at)}</span></div></div></div>`).join('')}</div>` : ''}
   ${appr.length ? `<div class="card"><div class="card-head"><h2>Waiting on your approval</h2><span class="chip vio">${appr.length}</span></div>${appr.map(p => workRow({ k: 'P', id: p.id, r: p })).join('')}</div>` : ''}
   ${routs.length && w.scope === 'mine' ? `<div class="card"><div class="card-head"><h2>Your routines due</h2><span class="chip">${routs.length}</span></div>${routs.map(routineRow).join('')}</div>` : ''}
-  ${w.mode === 'board' ? workBoard(items) : workList(items)}`;
+  ${w.mode === 'board' ? workBoard(items) : w.mode === 'project' ? workByProject(items) : workList(items)}`;
 }
 const segBtns2 = (key, opts) => `<div class="seg" data-wseg="${key}">${opts.map(([v, l]) => `<button type="button" data-val="${v}" class="${workPrefs()[key] === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
 async function moveStage(spec, stage) {
@@ -516,6 +545,7 @@ function newProject(prefill = {}) {
     ${F.text('title', 'Project', prefill.title || '', 'required autocomplete="off"')}
     <div class="fields three">${F.people('owner_id', 'Owner', prefill.owner_id || '')}${F.date('due', 'Deadline', prefill.due)}${F.select('priority', 'Priority', list('Priority'), prefill.priority || 'P2', false)}</div>
     <div class="fields two">${F.select('area', 'Area', list('Area'), prefill.area)}${F.text('stores', 'Store(s)', prefill.stores || 'All')}</div>
+    <div class="fields two">${F.select('parent_id', 'Part of big project', bigOpts(), prefill.parent_id)}${F.check('is_big', 'This is a big project (it holds sub-projects)', !!prefill.is_big)}</div>
     ${F.area('done_means', 'Done means (how we know it is finished)', '')}
     <div class="section"><span class="eyebrow">Steps</span>
       <p class="tiny muted" style="margin:0 0 8px">Break the project into steps. Each step has an owner and a due date, and its own to-dos. A to-do with no owner goes to the step owner. When a step is finished, the project moves to the next step's owner. For a simple one-person project, leave the step name blank and just list the to-dos.</p>
@@ -537,7 +567,7 @@ function newProject(prefill = {}) {
     const [p] = await q(sb.from('projects').insert({
       title: fd.get('title').trim(), area: nz(fd.get('area')), priority: fd.get('priority'), due: nz(fd.get('due')), stores: nz(fd.get('stores')),
       done_means: nz(fd.get('done_means')), needs_report: !!fd.get('needs_report'), approver_id: nz(fd.get('approver_id')), source: nz(fd.get('source')),
-      owner_id: owner, status: 'Not started',
+      owner_id: owner, status: 'Not started', is_big: !!fd.get('is_big'), parent_id: fd.get('is_big') ? null : nz(fd.get('parent_id')),
     }).select());
     let stageRows = [];
     if (named.length) stageRows = await q(sb.from('project_stages').insert(named.map((st, i) => ({ project_id: p.id, name: st.name, owner_id: st.owner_id || owner, due: st.due, ord: i + 1, status: i === 0 ? 'Active' : 'Pending' }))).select());
@@ -588,6 +618,7 @@ async function loadPD() {
   if (S.pid === id) S.pd = { cl, files, acts, ups };
 }
 function projectProgress(p, cl) {
+  if (p.is_big) { const ks = S.projects.filter(x => x.parent_id === p.id && x.status !== 'Parked'); if (ks.length) return Math.round(ks.filter(x => x.status === 'Done').length / ks.length * 100); }
   if (cl && cl.length) return Math.round(cl.filter(c => c.done).length / cl.length * 100);
   const n = parseInt(p.progress, 10); return Number.isFinite(n) ? n : 0;
 }
@@ -621,7 +652,7 @@ function viewProject() {
   return `<div class="pg-top"><button class="btn sm ghost" data-pg-back>← Back</button><span class="spacer"></span>
     <button class="btn sm ghost" data-hide="project:${esc(p.id)}">${hidden ? 'Unhide' : 'Hide from my screens'}</button><button class="btn sm" data-pg-edit>Edit details</button></div>
   <div class="card pg">
-    <div class="tiny muted">${esc([p.id, p.area, p.priority].filter(Boolean).join(' · '))}${hidden ? ' · hidden on your screens' : ''}</div>
+    <div class="tiny muted">${esc([p.id, p.is_big ? 'Big project' : '', p.area, p.priority].filter(Boolean).join(' · '))}${hidden ? ' · hidden on your screens' : ''}${p.parent_id && proj(p.parent_id) ? ` · part of <a href="#" data-open-project="${esc(p.parent_id)}">${esc(proj(p.parent_id).title)}</a>` : ''}</div>
     <h2 class="pg-title">${esc(p.title)}</h2>
     <div class="pg-facts">
       <span><span class="muted">Owner</span> ${esc(ownerOf(p) || 'No owner')}</span>
@@ -637,12 +668,15 @@ function viewProject() {
     ${completeBar(p, { canAdvance, next, hasReport, subs })}
   </div>
 
-  <div class="card"><div class="card-head"><h2>Stages</h2><span class="muted small">${active ? 'Now with ' + esc(pname(active.owner_id) || active.name) : ''}</span></div>
+  ${p.is_big ? (() => { const ks = S.projects.filter(x => x.parent_id === p.id).sort((a, b) => (openP(b) - openP(a)) || (a.due || '9999').localeCompare(b.due || '9999') || a.id.localeCompare(b.id));
+    return `<div class="card"><div class="card-head"><h2>Sub-projects</h2><span class="chip">${ks.filter(x => x.status === 'Done').length}/${ks.length} done</span><button type="button" class="btn sm" data-pg-addsub>+ Add sub-project</button></div>
+      ${ks.map(x => workRow({ k: 'P', id: x.id, r: x })).join('') || '<div class="empty">No sub-projects yet. Add one, or open a project and set "Part of big project".</div>'}</div>`; })() : ''}
+  ${p.is_big && !stages.length ? '' : `<div class="card"><div class="card-head"><h2>Stages</h2><span class="muted small">${active ? 'Now with ' + esc(pname(active.owner_id) || active.name) : ''}</span></div>
     ${stages.length ? `<div class="stagebar">${stages.map(s => `<div class="sb ${s.status}"><b>${s.ord}. ${esc(s.name)}</b><span>${esc(pname(s.owner_id) || 'no owner')}${s.due ? ' · ' + fmtDay(s.due) : ''}</span></div>`).join('')}</div>`
       : `<div class="empty">No stages yet.${isAdmin() ? ' Add stages if this project moves between people (for example Plan, Build, Test, Approve).' : ''}</div>`}
     <div class="btnrow">${p.status !== 'Done' && canAdvance && active && next && p.approval_status !== 'pending' ? `<button type="button" class="btn sm ${openCl ? '' : 'pri'}" data-advance ${p.needs_report && !hasReport ? 'disabled title="Upload the report first"' : ''}>${finishLabel}</button>` : ''}
       ${isAdmin() ? `<button type="button" class="btn sm ghost" data-edit-stages>${stages.length ? 'Edit stages' : 'Add stages'}</button>` : ''}</div>
-    ${p.needs_report && !hasReport ? '<p class="small muted" style="margin:8px 0 0">A report is required before this can be finished. Upload it under Files.</p>' : ''}</div>
+    ${p.needs_report && !hasReport ? '<p class="small muted" style="margin:8px 0 0">A report is required before this can be finished. Upload it under Files.</p>' : ''}</div>`}
 
   <div class="grid2 pg-grid">
   <div>
@@ -682,6 +716,7 @@ function wireProjectPage() {
     const d = t.dataset;
     if ('pgBack' in d) { S.view = S.prevView || 'work'; S.pid = null; render(); return; }
     if ('pgEdit' in d) return editProject(p.id);
+    if ('pgAddsub' in d) return newProject({ parent_id: p.id, area: p.area });
     if ('advance' in d) return advanceProject(p, stages, (S.pd?.cl || []).filter(c => !c.done).length);
     if ('editStages' in d) return editStages(p, stages);
     if ('completeProject' in d) return completeProject(p, stages);
@@ -725,6 +760,7 @@ function editProject(id) {
     ${F.text('title', 'Project', p.title, 'required')}
     <div class="fields three">${F.select('status', 'Status', PROJECT_STATUSES, p.status, false)}${F.select('priority', 'Priority', list('Priority'), p.priority)}${F.date('due', 'Deadline', p.due)}</div>
     <div class="fields three">${F.people('owner_id', 'Current owner', p.owner_id)}${F.select('area', 'Area', list('Area'), p.area)}${F.text('stores', 'Store(s)', p.stores)}</div>
+    <div class="fields two">${F.select('parent_id', 'Part of big project', bigOpts(p.id), p.parent_id)}${F.check('is_big', 'This is a big project (it holds sub-projects)', p.is_big)}</div>
     ${!p.owner_id && p.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(p.owner_label)}</b>. Pick one person above to replace it.</p>` : ''}
     ${F.area('done_means', 'Done means', p.done_means)}${F.area('next_step', 'Next step', p.next_step)}${F.text('blocked_by', 'Blocked by / needs', p.blocked_by)}
     ${F.area('user_notes', 'Notes (add yours here)', p.user_notes)}<div class="fields two">${F.people('waiting_on_id', 'Waiting on (who)', p.waiting_on_id)}${F.select('progress', 'Progress (fills in from checklists once there are any)', PROGRESS, p.progress)}</div>
@@ -739,6 +775,7 @@ function editProject(id) {
     const upd = { title: fd.get('title').trim(), status: fd.get('status'), priority: nz(fd.get('priority')), due, owner_id: nz(fd.get('owner_id')), area: nz(fd.get('area')),
       stores: nz(fd.get('stores')), done_means: nz(fd.get('done_means')), next_step: nz(fd.get('next_step')), blocked_by: nz(fd.get('blocked_by')),
       depends_on: nz(fd.get('depends_on')), approver_id: nz(fd.get('approver_id')), needs_report: !!fd.get('needs_report'),
+      is_big: !!fd.get('is_big'), parent_id: fd.get('is_big') ? null : nz(fd.get('parent_id')),
       user_notes: nz(fd.get('user_notes')), progress: nz(fd.get('progress')), ...waitingUpd(fd, p),
       change_note: nz(fd.get('change_note')), updated_via: 'app', last_update: `${fmtDay(today())}: ${S.me.name}` };
     if (isAdmin()) { upd.closed_on = nz(fd.get('closed_on')); if (upd.closed_on && upd.status !== 'Done') upd.status = 'Done'; }

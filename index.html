@@ -123,7 +123,10 @@ button.tog:hover{background:var(--surface-2)}
 .ckbtn.on{background:var(--ok);border-color:var(--ok);color:#fff;opacity:1}
 .title.struck{text-decoration:line-through;color:var(--muted)}
 .tag{font-size:.68rem;font-weight:700;border-radius:6px;padding:2px 7px;flex:none;margin-top:2px;letter-spacing:.02em}
-.tag.proj{background:var(--violet-soft);color:var(--violet)} .tag.task{background:var(--surface-2);color:var(--muted)}
+.tag.proj{background:var(--violet-soft);color:var(--violet)} .tag.big{background:var(--violet);color:#fff}
+.big-head{align-items:flex-start}.big-head .main{cursor:pointer}.bigcard.folded .card-head{margin-bottom:0}.big-head .main{flex:1;min-width:0}.big-head h2{font-size:1.05rem}.big-head:hover h2{text-decoration:underline;text-decoration-color:var(--line)}
+.big-head .meta,.card-head .main .meta{display:flex;flex-wrap:wrap;font-size:.8rem;color:var(--muted);margin-top:2px}.card-head .main .meta span + span::before{content:"·";margin:0 6px}.card-head .main{flex:1;min-width:0}
+.subhead{font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:12px 0 2px;border-top:1px solid var(--line)} .tag.task{background:var(--surface-2);color:var(--muted)}
 @media (max-width:899px){
   .toolbar{gap:6px;margin-bottom:8px}
   .toolbar .seg{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none}

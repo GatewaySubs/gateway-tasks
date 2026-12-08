@@ -220,7 +220,7 @@ function render() {
   v.innerHTML = ({ work: viewWork, routines: viewRoutines, review: viewReview, inbox: viewInbox, project: viewProject })[S.view]();
   if (S.view === 'project') {
     wireProjectPage();
-    if (S._refocus) { const sel = S._refocus === 'task' ? '[data-pg-addtask]' : `[data-pg-cl-new='${S._refocus.replace(/'/g, "\\'")}']`; $(sel)?.focus(); S._refocus = null; }
+    if (S._refocus) { const sel = S._refocus.startsWith('task:') ? `[data-pg-addtask="${S._refocus.slice(5)}"]` : `[data-pg-cl-new='${S._refocus.replace(/'/g, "\\'")}']`; $(sel)?.focus(); S._refocus = null; }
   }
   const qEl = $('#q'); if (qEl && S._focusQ) { qEl.focus(); qEl.setSelectionRange(qEl.value.length, qEl.value.length); S._focusQ = false; }
 }
@@ -493,41 +493,69 @@ function wireDetail(id, kind) {
 }
 
 /* ---------- project: new / detail ---------- */
-function stageRowHtml(name = '', owner = '') {
-  return `<div class="dynrow" data-stage-row><input placeholder="Stage name (e.g. Decide, Build, Roll out)" value="${esc(name)}"><select>${opt('', 'Owner', owner)}${S.people.filter(p => p.active).map(p => opt(p.id, p.name, owner)).join('')}</select><button type="button" class="iconbtn" data-rm-row aria-label="Remove">×</button></div>`;
+function stageRowHtml(name = '', owner = '', due = '') {
+  return `<div class="dynrow" data-stage-row><input placeholder="Step name (e.g. Decide, Build, Roll out)" value="${esc(name)}"><select>${opt('', 'Owner', owner)}${S.people.filter(p => p.active).map(p => opt(p.id, p.name, owner)).join('')}</select><input type="date" data-stage-due value="${esc(due || '')}" aria-label="Step due date"><button type="button" class="iconbtn" data-rm-row aria-label="Remove">×</button></div>`;
 }
+const peopleOpts = (blank, val = '') => opt('', blank, val) + S.people.filter(p => p.active).map(p => opt(p.id, p.name, val)).join('');
+// A to-do line inside a step: text, optional owner (blank = the step owner), optional due (blank = the step due date).
+const todoLineHtml = () => `<div class="np-todo" data-np-todo><input data-np-todo-text placeholder="To-do" enterkeyhint="next" autocomplete="off"><select data-np-todo-owner aria-label="To-do owner">${peopleOpts('Step owner')}</select><input type="date" data-np-todo-due aria-label="To-do due date"><button type="button" class="iconbtn" data-np-rm-todo aria-label="Remove to-do">×</button></div>`;
+const stepCardHtml = (n, owner = '') => `<div class="np-step" data-np-step>
+  <div class="np-step-h"><span class="np-num">${n}</span><input data-np-step-name placeholder="Step name (e.g. Plan, Build, Roll out)" autocomplete="off"><button type="button" class="iconbtn" data-np-rm-step aria-label="Remove step">×</button></div>
+  <div class="np-step-f"><label><span>Owner</span><select data-np-step-owner>${peopleOpts('Project owner', owner)}</select></label><label><span>Due</span><input type="date" data-np-step-due></label></div>
+  <div data-np-todos>${todoLineHtml()}</div>
+  <button type="button" class="btn sm ghost" data-np-add-todo>+ Add to-do</button></div>`;
 function newProject(prefill = {}) {
   openModal('New project', `
     ${F.text('title', 'Project', prefill.title || '', 'required autocomplete="off"')}
-    <div class="fields three">${F.select('area', 'Area', list('Area'), prefill.area)}${F.select('priority', 'Priority', list('Priority'), prefill.priority || 'P2', false)}${F.date('due', 'Deadline', prefill.due)}</div>
-    ${F.text('stores', 'Store(s)', prefill.stores || 'All')}
+    <div class="fields three">${F.people('owner_id', 'Owner', prefill.owner_id || '')}${F.date('due', 'Deadline', prefill.due)}${F.select('priority', 'Priority', list('Priority'), prefill.priority || 'P2', false)}</div>
+    <div class="fields two">${F.select('area', 'Area', list('Area'), prefill.area)}${F.text('stores', 'Store(s)', prefill.stores || 'All')}</div>
     ${F.area('done_means', 'Done means (how we know it is finished)', '')}
-    <div class="section"><span class="eyebrow">Stages and who owns each</span>
-      <p class="tiny muted" style="margin:0 0 6px">The project moves to the next owner when a stage is finished. Leave empty for a one-person project.</p>
-      <div data-stages>${stageRowHtml('', prefill.owner_id || '')}</div><button type="button" class="btn sm" data-add-stage>Add stage</button></div>
-    <div class="section"><span class="eyebrow">Sub-tasks (one per line)</span><textarea name="subtasks" placeholder="Add all buttons to POS&#10;Test DoorDash at each shop"></textarea></div>
-    <div class="section"><span class="eyebrow">Checklist to finish (one per line)</span><textarea name="checklist"></textarea></div>
-    <div class="section"><span class="eyebrow">Finishing requirements</span>
+    <div class="section"><span class="eyebrow">Steps</span>
+      <p class="tiny muted" style="margin:0 0 8px">Break the project into steps. Each step has an owner and a due date, and its own to-dos. A to-do with no owner goes to the step owner. When a step is finished, the project moves to the next step's owner. For a simple one-person project, leave the step name blank and just list the to-dos.</p>
+      <div data-np-steps>${stepCardHtml(1)}</div>
+      <button type="button" class="btn sm" data-np-add-step>+ Add step</button></div>
+    <details class="section np-more"><summary>More options</summary>
       ${F.check('needs_report', 'A report or file must be uploaded before it can finish', false)}
-      ${F.people('approver_id', 'Needs approval from (optional)', null, true)}</div>
-    ${F.text('source', 'Where it came from', prefill.source || '')}`,
+      ${F.people('approver_id', 'Needs approval from (optional)', null, true)}
+      ${F.text('source', 'Where it came from', prefill.source || '')}</details>`,
   async (fd, form) => {
-    const stages = $$('[data-stage-row]', form).map(r => ({ name: $('input', r).value.trim(), owner_id: nz($('select', r).value) })).filter(s => s.name);
+    const projOwner = nz(fd.get('owner_id'));
+    const steps = $$('[data-np-step]', form).map(c => ({
+      name: $('[data-np-step-name]', c).value.trim(), owner_id: nz($('[data-np-step-owner]', c).value) || projOwner, due: nz($('[data-np-step-due]', c).value),
+      todos: $$('[data-np-todo]', c).map(r => ({ title: $('[data-np-todo-text]', r).value.trim(), owner_id: nz($('[data-np-todo-owner]', r).value), due: nz($('[data-np-todo-due]', r).value) })).filter(t => t.title),
+    })).filter(st => st.name || st.todos.length);
+    const named = steps.filter(st => st.name);
+    if (named.length && steps.some(st => !st.name)) throw new Error('Give every step with to-dos a name, or leave all step names blank.');
+    const owner = projOwner || named[0]?.owner_id || null;
     const [p] = await q(sb.from('projects').insert({
       title: fd.get('title').trim(), area: nz(fd.get('area')), priority: fd.get('priority'), due: nz(fd.get('due')), stores: nz(fd.get('stores')),
       done_means: nz(fd.get('done_means')), needs_report: !!fd.get('needs_report'), approver_id: nz(fd.get('approver_id')), source: nz(fd.get('source')),
-      owner_id: stages[0]?.owner_id || (stages.length ? null : nz($('[data-stage-row] select', form)?.value)), status: 'Not started',
+      owner_id: owner, status: 'Not started',
     }).select());
-    if (stages.length) await q(sb.from('project_stages').insert(stages.map((s, i) => ({ ...s, project_id: p.id, ord: i + 1, status: i === 0 ? 'Active' : 'Pending' }))));
-    const subs = (fd.get('subtasks') || '').split('\n').map(s => s.trim()).filter(Boolean);
-    for (const title of subs) await q(sb.from('tasks').insert({ title, project_id: p.id, owner_id: stages[0]?.owner_id || null, scope: 'Company-wide' }));
-    const cl = (fd.get('checklist') || '').split('\n').map(s => s.trim()).filter(Boolean);
-    if (cl.length) await q(sb.from('checklist_items').insert(cl.map((text, i) => ({ project_id: p.id, text, ord: i }))));
+    let stageRows = [];
+    if (named.length) stageRows = await q(sb.from('project_stages').insert(named.map((st, i) => ({ project_id: p.id, name: st.name, owner_id: st.owner_id || owner, due: st.due, ord: i + 1, status: i === 0 ? 'Active' : 'Pending' }))).select());
+    const stageId = i => stageRows.find(r => r.ord === i + 1)?.id || null;
+    for (const st of steps) for (const t of st.todos)
+      await q(sb.from('tasks').insert({ title: t.title, project_id: p.id, stage_id: st.name ? stageId(named.indexOf(st)) : null, owner_id: t.owner_id || st.owner_id || owner, due: t.due || st.due || null, scope: 'Company-wide' }));
     if (prefill._inbox) await q(sb.from('inbox').update({ status: 'accepted', result_id: p.id, decided_by: S.me.id, decided_at: new Date().toISOString() }).eq('id', prefill._inbox));
     toast(`Created ${p.id}`);
   }, { submitLabel: 'Create project', onOpen: form => {
-    $('[data-add-stage]', form).onclick = () => { $('[data-stages]', form).insertAdjacentHTML('beforeend', stageRowHtml()); };
-    form.addEventListener('click', e => { if (e.target.matches('[data-rm-row]')) e.target.closest('[data-stage-row]').remove(); });
+    const stepsEl = $('[data-np-steps]', form);
+    const renumber = () => $$('[data-np-step]', form).forEach((c, i) => { $('.np-num', c).textContent = i + 1; });
+    const addTodo = (c, focus = true) => { $('[data-np-todos]', c).insertAdjacentHTML('beforeend', todoLineHtml()); if (focus) $$('[data-np-todo-text]', c).at(-1).focus(); };
+    $('[data-np-add-step]', form).onclick = () => { stepsEl.insertAdjacentHTML('beforeend', stepCardHtml($$('[data-np-step]', form).length + 1)); $$('[data-np-step-name]', form).at(-1).focus(); };
+    form.addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.matches('[data-np-add-todo]')) addTodo(b.closest('[data-np-step]'));
+      else if (b.matches('[data-np-rm-todo]')) { const c = b.closest('[data-np-step]'); b.closest('[data-np-todo]').remove(); if (!$('[data-np-todo]', c)) addTodo(c, false); }
+      else if (b.matches('[data-np-rm-step]')) { if ($$('[data-np-step]', form).length > 1) { b.closest('[data-np-step]').remove(); renumber(); } else { b.closest('[data-np-step]').replaceWith(Object.assign(document.createElement('div'), { innerHTML: stepCardHtml(1) }).firstElementChild); } }
+    });
+    // Enter in a to-do adds the next to-do line instead of submitting the form.
+    form.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || !e.target.matches('[data-np-todo-text]')) return;
+      e.preventDefault(); const row = e.target.closest('[data-np-todo]'), c = row.closest('[data-np-step]');
+      if (row.nextElementSibling) $('[data-np-todo-text]', row.nextElementSibling).focus(); else if (e.target.value.trim()) addTodo(c);
+    });
   } });
 }
 
@@ -559,6 +587,14 @@ function projectProgress(p, cl) {
 const todoRow = c => `<label class="cl ${c.done ? 'done' : ''}"><input type="checkbox" data-pg-cl="${c.id}" ${c.done ? 'checked' : ''}><span>${esc(c.text)}</span>${c.done && c.done_by ? `<span class="tiny muted">${esc(pname(c.done_by))}</span>` : ''}<button type="button" class="iconbtn" data-pg-cl-del="${c.id}" aria-label="Remove">×</button></label>`;
 const addTodo = (ref, ph) => `<div class="addline"><input data-pg-cl-new='${esc(JSON.stringify(ref))}' placeholder="${ph}" enterkeyhint="done"></div>`;
 const linkMentions = body => esc(body).replace(/@([A-Za-z][\w'.-]*)/g, (m, n) => S.people.some(p => p.name.toLowerCase().startsWith(n.toLowerCase())) ? `<b class="mention">${m}</b>` : m);
+function ptaskHtml(t) {
+  const cl = S.pd?.cl || [], td = cl.filter(c => c.task_id === t.id), open = S.ptOpen.has(t.id), f = attention({ k: 'T', r: t });
+  return `<div class="ptask ${openT(t) ? '' : 'closed'}"><div class="ptask-h">
+    <button class="tog" data-ptog="${esc(t.id)}" aria-label="${open ? 'Hide' : 'Show'} to-dos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="${open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'}"/></svg></button>
+    <div class="main" data-open-task="${esc(t.id)}"><div class="title">${esc(t.title)}</div><div class="meta"><span>${esc(ownerOf(t) || 'No owner')}</span>${t.due ? `<span>Due ${fmtDay(t.due)}</span>` : ''}${td.length ? `<span>${td.filter(c => c.done).length}/${td.length} checklist</span>` : ''}${t.status === 'Done' ? '<span>Done</span>' : ''}${isHidden('task', t.id) ? '<span>hidden on your screens</span>' : ''}</div></div>
+    ${f ? `<span class="chip ${f === 'Due today' ? 'acc' : 'bad'}">${f}</span>` : ''}${doneBtn(t)}</div>
+    ${open ? `<div class="ptask-todos">${td.map(todoRow).join('')}${addTodo({ task_id: t.id }, 'Add a checklist item, then press enter')}</div>` : ''}</div>`;
+}
 function viewProject() {
   const p = proj(S.pid); if (!p) return '<div class="card empty">Project not found.</div>';
   const pd = S.pd;
@@ -595,7 +631,7 @@ function viewProject() {
   </div>
 
   <div class="card"><div class="card-head"><h2>Stages</h2><span class="muted small">${active ? 'Now with ' + esc(pname(active.owner_id) || active.name) : ''}</span></div>
-    ${stages.length ? `<div class="stagebar">${stages.map(s => `<div class="sb ${s.status}"><b>${s.ord}. ${esc(s.name)}</b><span>${esc(pname(s.owner_id) || 'no owner')}</span></div>`).join('')}</div>`
+    ${stages.length ? `<div class="stagebar">${stages.map(s => `<div class="sb ${s.status}"><b>${s.ord}. ${esc(s.name)}</b><span>${esc(pname(s.owner_id) || 'no owner')}${s.due ? ' · ' + fmtDay(s.due) : ''}</span></div>`).join('')}</div>`
       : `<div class="empty">No stages yet.${isAdmin() ? ' Add stages if this project moves between people (for example Plan, Build, Test, Approve).' : ''}</div>`}
     <div class="btnrow">${p.status !== 'Done' && canAdvance && active && next && p.approval_status !== 'pending' ? `<button type="button" class="btn sm ${openCl ? '' : 'pri'}" data-advance ${p.needs_report && !hasReport ? 'disabled title="Upload the report first"' : ''}>${finishLabel}</button>` : ''}
       ${isAdmin() ? `<button type="button" class="btn sm ghost" data-edit-stages>${stages.length ? 'Edit stages' : 'Add stages'}</button>` : ''}</div>
@@ -607,15 +643,14 @@ function viewProject() {
       ${pd ? (projCl.map(todoRow).join('') || '<div class="empty">Things to tick off for the project as a whole.</div>') : '<div class="empty">Loading…</div>'}
       ${addTodo({ project_id: p.id }, 'Add a checklist item, then press enter')}</div>
 
-    <div class="card"><div class="card-head"><h2>Tasks</h2><span class="chip">${subs.filter(t => t.status === 'Done').length}/${subs.length} done</span></div>
-      ${subs.map(t => { const td = cl.filter(c => c.task_id === t.id), open = S.ptOpen.has(t.id), f = attention({ k: 'T', r: t });
-        return `<div class="ptask ${openT(t) ? '' : 'closed'}"><div class="ptask-h">
-          <button class="tog" data-ptog="${esc(t.id)}" aria-label="${open ? 'Hide' : 'Show'} to-dos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="${open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'}"/></svg></button>
-          <div class="main" data-open-task="${esc(t.id)}"><div class="title">${esc(t.title)}</div><div class="meta"><span>${esc(ownerOf(t) || 'No owner')}</span>${t.due ? `<span>Due ${fmtDay(t.due)}</span>` : ''}<span>${td.filter(c => c.done).length}/${td.length} to-dos</span>${t.status === 'Done' ? '<span>Done</span>' : ''}${isHidden('task', t.id) ? '<span>hidden on your screens</span>' : ''}</div></div>
-          ${f ? `<span class="chip ${f === 'Due today' ? 'acc' : 'bad'}">${f}</span>` : ''}${doneBtn(t)}</div>
-          ${open ? `<div class="ptask-todos">${td.map(todoRow).join('')}${addTodo({ task_id: t.id }, 'Add a to-do, then press enter')}</div>` : ''}</div>`; }).join('') || '<div class="empty">No tasks yet.</div>'}
-      <div class="addline"><input data-pg-addtask placeholder="Add a task, then press enter" enterkeyhint="done"></div>
-      <p class="tiny muted" style="margin:6px 0 0">New tasks go to ${esc(pname(active?.owner_id || p.owner_id) || 'nobody yet')}. Tap a task to change its owner, due date or details.</p></div>
+    <div class="card"><div class="card-head"><h2>${stages.length ? 'Steps and to-dos' : 'Tasks'}</h2><span class="chip">${subs.filter(t => t.status === 'Done').length}/${subs.length} done</span></div>
+      ${stages.length ? stages.map(s => { const ts = subs.filter(t => t.stage_id === s.id);
+          return `<div class="pstep ${s.status}"><div class="pstep-h"><b>${s.ord}. ${esc(s.name)}</b><span class="muted small">${esc(pname(s.owner_id) || 'no owner')}${s.due ? ' · due ' + fmtDay(s.due) : ''}${s.status === 'Active' ? ' · now' : s.status === 'Done' ? ' · finished' : ''}</span><span class="chip">${ts.filter(t => t.status === 'Done').length}/${ts.length}</span></div>
+            ${ts.map(ptaskHtml).join('')}
+            <div class="addline"><input data-pg-addtask="${s.id}" placeholder="Add a to-do to ${esc(s.name)}, then press enter" enterkeyhint="done"></div></div>`; }).join('')
+          + (subs.some(t => !stages.some(s => s.id === t.stage_id)) ? `<div class="pstep"><div class="pstep-h"><b>Other tasks</b><span class="muted small">not tied to a step</span></div>${subs.filter(t => !stages.some(s => s.id === t.stage_id)).map(ptaskHtml).join('')}</div>` : '')
+        : (subs.map(ptaskHtml).join('') || '<div class="empty">No tasks yet.</div>') + `<div class="addline"><input data-pg-addtask="" placeholder="Add a task, then press enter" enterkeyhint="done"></div>`}
+      <p class="tiny muted" style="margin:6px 0 0">${stages.length ? "New to-dos go to that step's owner." : `New tasks go to ${esc(pname(p.owner_id) || 'nobody yet')}.`} Tap one to change its owner, due date or details.</p></div>
 
     <div class="card"><div class="card-head"><h2>Files</h2></div>
       ${(pd?.files || []).map(f => `<div class="cl"><span><a href="#" data-pg-file="${esc(f.path)}">${esc(f.name)}</a> ${f.is_report ? '<span class="chip ok">Report</span>' : ''}</span><span class="tiny muted">${esc(pname(f.uploaded_by))} · ${fmtTs(f.created_at)}</span></div>`).join('') || '<div class="empty">No files yet.</div>'}
@@ -671,9 +706,9 @@ function wireProjectPage() {
     const inp = e.target; const text = inp.value?.trim();
     if (inp.dataset.pgClNew !== undefined) { e.preventDefault(); if (!text) return; inp.value = ''; S._refocus = inp.dataset.pgClNew;
       return pgAct(() => q(sb.from('checklist_items').insert({ ...JSON.parse(inp.dataset.pgClNew), text, ord: Date.now() % 1e9 }))); }
-    if ('pgAddtask' in inp.dataset) { e.preventDefault(); if (!text) return; inp.value = ''; S._refocus = 'task';
-      const active = stages.find(s => s.status === 'Active');
-      return pgAct(async () => { const [nt] = await q(sb.from('tasks').insert({ title: text, project_id: p.id, owner_id: active?.owner_id || p.owner_id || null, priority: 'Normal', scope: 'Company-wide', store: null }).select()); toast(`Added ${nt.id}`); }); }
+    if ('pgAddtask' in inp.dataset) { e.preventDefault(); if (!text) return; inp.value = ''; S._refocus = 'task:' + inp.dataset.pgAddtask;
+      const st = stages.find(s => s.id === inp.dataset.pgAddtask);
+      return pgAct(async () => { const [nt] = await q(sb.from('tasks').insert({ title: text, project_id: p.id, stage_id: st?.id || null, owner_id: st?.owner_id || p.owner_id || null, due: st?.due || null, priority: 'Normal', scope: 'Company-wide', store: null }).select()); toast(`Added ${nt.id}`); }); }
   };
 }
 
@@ -790,16 +825,16 @@ function decideApproval(p, decision) {
 }
 
 function editStages(p, stages) {
-  openModal(`Stages · ${esc(p.id)}`, `<p class="tiny muted">Rename, reassign or add stages. Status of existing stages is kept.</p>
-    <div data-stages>${stages.map(s => stageRowHtml(s.name, s.owner_id).replace('data-stage-row', `data-stage-row data-id="${s.id}"`)).join('')}</div>
+  openModal(`Stages · ${esc(p.id)}`, `<p class="tiny muted">Rename, reassign, set due dates or add steps. Status of existing steps is kept.</p>
+    <div data-stages>${stages.map(s => stageRowHtml(s.name, s.owner_id, s.due).replace('data-stage-row', `data-stage-row data-id="${s.id}"`)).join('')}</div>
     <button type="button" class="btn sm" data-add-stage>Add stage</button>`, async (fd, form) => {
-    const rows = $$('[data-stage-row]', form).map((r, i) => ({ id: r.dataset.id, name: $('input', r).value.trim(), owner_id: nz($('select', r).value), ord: i + 1 })).filter(r => r.name);
+    const rows = $$('[data-stage-row]', form).map((r, i) => ({ id: r.dataset.id, name: $('input', r).value.trim(), owner_id: nz($('select', r).value), due: nz($('[data-stage-due]', r).value), ord: i + 1 })).filter(r => r.name);
     const keep = new Set(rows.map(r => r.id).filter(Boolean));
     for (const s of stages) if (!keep.has(s.id)) await q(sb.from('project_stages').delete().eq('id', s.id));
     const anyActive = rows.some(r => r.id && stages.find(s => s.id === r.id)?.status === 'Active');
     for (const r of rows) {
-      if (r.id) await q(sb.from('project_stages').update({ name: r.name, owner_id: r.owner_id, ord: r.ord }).eq('id', r.id));
-      else await q(sb.from('project_stages').insert({ project_id: p.id, name: r.name, owner_id: r.owner_id, ord: r.ord, status: !anyActive && r.ord === 1 && p.status !== 'Done' ? 'Active' : 'Pending' }));
+      if (r.id) await q(sb.from('project_stages').update({ name: r.name, owner_id: r.owner_id, due: r.due, ord: r.ord }).eq('id', r.id));
+      else await q(sb.from('project_stages').insert({ project_id: p.id, name: r.name, owner_id: r.owner_id, due: r.due, ord: r.ord, status: !anyActive && r.ord === 1 && p.status !== 'Done' ? 'Active' : 'Pending' }));
     }
     const act = rows.find(r => r.id && stages.find(s => s.id === r.id)?.status === 'Active');
     if (act && act.owner_id !== p.owner_id) await q(sb.from('projects').update({ owner_id: act.owner_id, change_note: 'Stage owner changed', updated_via: 'app' }).eq('id', p.id));

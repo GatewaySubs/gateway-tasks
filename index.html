@@ -253,6 +253,25 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--brand-2);outline
 .pg-complete-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:14px}
 .notice.warn{background:var(--warn-soft);color:var(--warn)} .notice.info{background:var(--info-soft);color:var(--info)} .notice.ok{background:var(--ok-soft);color:var(--ok)}
 .btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.np-step{border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px;background:var(--surface-2)}
+.np-step-h{display:flex;gap:8px;align-items:center}
+.np-step-h input{flex:1;font-weight:600}
+.np-num{width:24px;height:24px;border-radius:50%;background:var(--accent-soft);color:var(--fg);display:grid;place-items:center;font-size:.8rem;font-weight:700;flex:none}
+.np-step-f{display:flex;gap:8px;margin:8px 0 8px 32px}
+.np-step-f label{flex:1;display:flex;flex-direction:column;gap:2px;font-size:.76rem;color:var(--muted)}
+.np-todo{display:flex;gap:6px;align-items:center;margin:0 0 6px 32px}
+.np-todo [data-np-todo-text]{flex:2;min-width:0}
+.np-todo select,.np-todo input[type=date]{flex:1;min-width:0}
+[data-np-add-todo]{margin-left:32px}
+.np-more summary{cursor:pointer;font-weight:600;margin-bottom:8px}
+.pstep{border-top:1px solid var(--line);padding:8px 0}
+.card-head + .pstep{border-top:0}
+.pstep-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px}
+.pstep-h .chip{margin-left:auto}
+.pstep.Done .pstep-h b{color:var(--muted)}
+.pstep.Active .pstep-h b{color:var(--accent)}
+.pstep .ptask,.pstep .addline{margin-left:14px}
+@media (max-width:599px){ .np-todo{flex-wrap:wrap} .np-todo [data-np-todo-text]{flex:1 1 100%} .np-step-f,.np-todo,[data-np-add-todo]{margin-left:0} }
 .dynrow{display:flex;gap:6px;margin-bottom:6px;align-items:center}
 .dynrow input,.dynrow select{flex:1}
 

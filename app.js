@@ -145,10 +145,19 @@ const F = {
   select: (name, label, options, val, blank = true) => `<div class="field"><label>${label}</label><select name="${name}">${blank ? opt('', '—', val) : ''}${options.map(o => Array.isArray(o) ? opt(o[0], o[1], val) : opt(o, o, val)).join('')}</select></div>`,
   people: (name, label, val, loginOnly = false) => F.select(name, label, S.people.filter(p => p.active && (!loginOnly || p.can_login)).map(p => [p.id, p.name]), val),
   also: (vals = []) => `<div class="field"><label>Also owned by</label><div class="also">${S.people.filter(p => p.active).map(p => `<label class="check"><input type="checkbox" name="co_owner_ids" value="${p.id}" ${(vals || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('')}</div></div>`,
+  // Store(s) on a project (Hudi, Dec 9): tick "All shops" or any of the stores. Saved as text like "4th St, Pasadena".
+  stores: (val) => { const ALL = 'All shops', shops = list('Store').filter(x => x !== ALL && x !== 'Not specified');
+    const cur = String(val || ALL).replace(/[{}]/g, '').split(',').map(x => x.trim()).filter(Boolean).map(x => /^all( shops)?$/i.test(x) ? ALL : x);
+    const opts = [ALL, ...shops, ...cur.filter(x => x !== ALL && !shops.includes(x))];
+    return `<div class="field"><label>Store(s)</label><div class="also" data-stores>${opts.map(o => `<label class="check"><input type="checkbox" name="stores_pick" value="${esc(o)}" ${cur.includes(o) ? 'checked' : ''}> ${esc(o)}</label>`).join('')}</div></div>`; },
   check: (name, label, on) => `<label class="check field"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}> ${label}</label>`,
 };
 const nz = v => (v === '' || v == null) ? null : v;
 const coOf = fd => fd.getAll('co_owner_ids').filter(Boolean);
+const storesOf = fd => { const v = fd.getAll('stores_pick'); return v.includes('All shops') || !v.length ? 'All shops' : v.join(', '); };
+// Ticking "All shops" clears the single stores; ticking a store clears "All shops".
+document.addEventListener('change', e => { const cb = e.target; if (cb.name !== 'stores_pick' || !cb.checked) return;
+  $$('input[name=stores_pick]', cb.closest('[data-stores]')).forEach(o => { if (o !== cb && (cb.value === 'All shops' || o.value === 'All shops')) o.checked = false; }); });
 
 /* ---------- visibility helpers for "My work" ---------- */
 const myStages = () => S.stages.filter(s => s.owner_id === S.me.id && s.status === 'Active');
@@ -620,7 +629,7 @@ function newProject(prefill = {}) {
     ${F.text('title', 'Project', prefill.title || '', 'required autocomplete="off"')}
     <div class="fields three">${F.people('owner_id', 'Owner', prefill.owner_id || '')}${F.date('due', 'Deadline', prefill.due)}${F.select('priority', 'Priority', list('Priority'), prefill.priority || 'P2', false)}</div>
     ${F.also(prefill.co_owner_ids)}
-    <div class="fields two">${F.select('area', 'Area', list('Area'), prefill.area)}${F.text('stores', 'Store(s)', prefill.stores || 'All')}</div>
+    ${F.select('area', 'Area', list('Area'), prefill.area)}${F.stores(prefill.stores)}
     <div class="fields two">${F.select('parent_id', 'Part of big project', bigOpts(), prefill.parent_id)}${F.check('is_big', 'This is a big project (it holds sub-projects)', !!prefill.is_big)}</div>
     ${F.area('done_means', 'Done means (how we know it is finished)', '')}
     <div class="section"><span class="eyebrow">Steps</span>
@@ -641,7 +650,7 @@ function newProject(prefill = {}) {
     if (named.length && steps.some(st => !st.name)) throw new Error('Give every step with to-dos a name, or leave all step names blank.');
     const owner = projOwner || named[0]?.owner_id || null;
     const [p] = await q(sb.from('projects').insert({
-      title: fd.get('title').trim(), area: nz(fd.get('area')), priority: fd.get('priority'), due: nz(fd.get('due')), stores: nz(fd.get('stores')),
+      title: fd.get('title').trim(), area: nz(fd.get('area')), priority: fd.get('priority'), due: nz(fd.get('due')), stores: storesOf(fd),
       done_means: nz(fd.get('done_means')), needs_report: !!fd.get('needs_report'), approver_id: nz(fd.get('approver_id')), source: nz(fd.get('source')),
       owner_id: owner, co_owner_ids: coOf(fd), status: 'Not started', is_big: !!fd.get('is_big'), parent_id: fd.get('is_big') ? null : nz(fd.get('parent_id')),
     }).select());
@@ -840,7 +849,7 @@ function editProject(id) {
   openModal(`<span class="muted small">${esc(p.id)}</span> Edit details`, `
     ${F.text('title', 'Project', p.title, 'required')}
     <div class="fields three">${F.select('status', 'Status', PROJECT_STATUSES, p.status, false)}${F.select('priority', 'Priority', list('Priority'), p.priority)}${F.date('due', 'Deadline', p.due)}</div>
-    <div class="fields three">${F.people('owner_id', 'Current owner', p.owner_id)}${F.select('area', 'Area', list('Area'), p.area)}${F.text('stores', 'Store(s)', p.stores)}</div>
+    <div class="fields two">${F.people('owner_id', 'Owner', p.owner_id)}${F.select('area', 'Area', list('Area'), p.area)}</div>${F.stores(p.stores)}
     ${F.also(p.co_owner_ids)}
     <div class="fields two">${F.select('parent_id', 'Part of big project', bigOpts(p.id), p.parent_id)}${F.check('is_big', 'This is a big project (it holds sub-projects)', p.is_big)}</div>
     ${!p.owner_id && p.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(p.owner_label)}</b>. Pick the owner (and anyone who shares it) above to replace it.</p>` : ''}
@@ -855,7 +864,7 @@ function editProject(id) {
   async fd => {
     const due = nz(fd.get('due'));
     const upd = { title: fd.get('title').trim(), status: fd.get('status'), priority: nz(fd.get('priority')), due, owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd), area: nz(fd.get('area')),
-      stores: nz(fd.get('stores')), done_means: nz(fd.get('done_means')), next_step: nz(fd.get('next_step')), blocked_by: nz(fd.get('blocked_by')),
+      stores: storesOf(fd), done_means: nz(fd.get('done_means')), next_step: nz(fd.get('next_step')), blocked_by: nz(fd.get('blocked_by')),
       depends_on: nz(fd.get('depends_on')), approver_id: nz(fd.get('approver_id')), needs_report: !!fd.get('needs_report'),
       is_big: !!fd.get('is_big'), parent_id: fd.get('is_big') ? null : nz(fd.get('parent_id')),
       user_notes: nz(fd.get('user_notes')), progress: nz(fd.get('progress')), ...waitingUpd(fd, p),

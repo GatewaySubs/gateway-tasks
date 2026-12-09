@@ -126,7 +126,8 @@ function openModal(title, html, onSubmit, opts = {}) {
     e.preventDefault(); if (!onSubmit) return;
     if (!form.checkValidity()) { form.reportValidity(); return; }
     const btn = $('button[type=submit]', form); btn.disabled = true;
-    try { const keep = await onSubmit(new FormData(form), form); if (keep !== true) closeModal(); await refresh(); }
+    try { const keep = await onSubmit(new FormData(form), form); if (keep !== true) closeModal(); await refresh();
+      if (S.openAfterSave) { const id = S.openAfterSave; S.openAfterSave = null; openProject(id); } }
     catch (err) { toast(err.message); btn.disabled = false; }
   };
   opts.onOpen?.(form);
@@ -220,6 +221,7 @@ function renderNav() {
 function render() {
   if (S.view === 'project' && !proj(S.pid)) S.view = S.prevView || 'work';
   if (S.view !== 'project' && (!VIEWS[S.view] || (VIEWS[S.view].admin && !isAdmin()))) S.view = 'work';
+  document.body.dataset.view = S.view;
   renderNav();
   $('#viewTitle').textContent = S.view === 'project' ? 'Project' : VIEWS[S.view].label;
   const v = $('#view'); v.onclick = v.onchange = v.onkeydown = null;
@@ -356,8 +358,8 @@ function viewWork() {
   return `<div class="toolbar">${segBtns2('mode', [['project', 'By project'], ['week', 'This week'], ['person', 'By person'], ['board', 'Board'], ['area', 'By area / store']])}</div>
   <div class="toolbar">${segBtns2('scope', [['mine', 'Mine'], ['all', 'Everyone']])}${segBtns2('show', [['open', 'Open'], ['done', 'Done'], ['all', 'All'], ['hidden', 'Hidden']])}</div>
   <div class="toolbar">${searchBox()}<button class="btn" data-act="new-project">New project</button><button class="btn pri" data-act="quick-add">Add task</button></div>
-  ${S.notes?.length ? `<div class="card"><div class="card-head"><h2>Mentioned you</h2><span class="chip vio">${S.notes.length}</span><button class="btn sm ghost" data-notes-read>Mark all read</button></div>
-    ${S.notes.map(n => `<div class="wrow" data-note="${n.id}" data-proj="${esc(n.project_id)}"><span class="tag proj">${esc(n.project_id)}</span><div class="main"><div class="title">${esc(pname(n.from_id))}: ${esc(n.body)}</div><div class="meta"><span>${esc(proj(n.project_id)?.title || '')}</span><span>${fmtTs(n.created_at)}</span></div></div></div>`).join('')}</div>` : ''}
+  ${S.notes?.length ? `<div class="card"><div class="card-head"><h2>For you</h2><span class="chip vio">${S.notes.length}</span><button class="btn sm ghost" data-notes-read>Mark all read</button></div>
+    ${S.notes.map(n => `<div class="wrow" data-note="${n.id}" data-proj="${esc(n.project_id || '')}" data-task="${esc(n.task_id || '')}"><span class="tag proj">${esc(n.task_id || n.project_id || '')}</span><div class="main"><div class="title">${n.kind === 'mention' ? esc(pname(n.from_id)) + ': ' : ''}${esc(n.body)}</div><div class="meta"><span>${esc(proj(n.project_id)?.title || '')}</span><span>${fmtTs(n.created_at)}</span></div></div></div>`).join('')}</div>` : ''}
   ${appr.length ? `<div class="card"><div class="card-head"><h2>Waiting on your approval</h2><span class="chip vio">${appr.length}</span></div>${appr.map(p => workRow({ k: 'P', id: p.id, r: p })).join('')}</div>` : ''}
   ${routs.length && w.scope === 'mine' ? `<div class="card"><div class="card-head"><h2>Your routines due</h2><span class="chip">${routs.length}</span></div>${routs.map(routineRow).join('')}</div>` : ''}
   ${w.mode === 'board' ? workBoard(items) : w.mode === 'project' ? workByProject(items) : workList(items)}`;
@@ -584,10 +586,10 @@ function wireDetail(id, kind) {
   $$('[data-file-upload]', root).forEach(b => b.onclick = async () => {
     const wrap = b.closest('.dynrow'); const file = $('[data-file-input]', wrap).files[0]; if (!file) { toast('Pick a file first'); return; }
     const ref = JSON.parse(b.dataset.fileUpload); const path = `${ref.project_id || ref.task_id}/${Date.now()}-${file.name.replace(/[^\w.\-]+/g, '_')}`;
-    b.disabled = true;
+    const isReport = $('[data-file-report]', wrap).checked; b.disabled = true;
     try {
       const { error } = await sb.storage.from('attachments').upload(path, file); if (error) throw new Error(error.message);
-      await q(sb.from('attachments').insert({ ...ref, path, name: file.name, is_report: $('[data-file-report]', wrap).checked, uploaded_by: S.me.id }));
+      await q(sb.from('attachments').insert({ ...ref, path, name: file.name, is_report: isReport, uploaded_by: S.me.id }));
       toast('Uploaded'); reopen();
     } catch (e) { toast(e.message); b.disabled = false; }
   });
@@ -649,7 +651,7 @@ function newProject(prefill = {}) {
     for (const st of steps) for (const t of st.todos)
       await q(sb.from('tasks').insert({ title: t.title, project_id: p.id, stage_id: st.name ? stageId(named.indexOf(st)) : null, owner_id: t.owner_id || st.owner_id || owner, due: t.due || st.due || null, scope: 'Company-wide' }));
     if (prefill._inbox) await q(sb.from('inbox').update({ status: 'accepted', result_id: p.id, decided_by: S.me.id, decided_at: new Date().toISOString() }).eq('id', prefill._inbox));
-    toast(`Created ${p.id}`);
+    toast(`Created ${p.id}`); S.openAfterSave = p.id;
   }, { submitLabel: 'Create project', onOpen: form => {
     const stepsEl = $('[data-np-steps]', form);
     const renumber = () => $$('[data-np-step]', form).forEach((c, i) => { $('.np-num', c).textContent = i + 1; });
@@ -692,8 +694,11 @@ async function loadPD() {
   if (S.pid === id) S.pd = { cl, files, acts, ups };
 }
 function projectProgress(p, cl) {
+  if (p.status === 'Done') return 100;
   if (p.is_big) { const ks = S.projects.filter(x => x.parent_id === p.id && x.status !== 'Parked'); if (ks.length) return Math.round(ks.filter(x => x.status === 'Done').length / ks.length * 100); }
-  if (cl && cl.length) return Math.round(cl.filter(c => c.done).length / cl.length * 100);
+  const st = S.stages.filter(x => x.project_id === p.id), ts = S.tasks.filter(t => t.project_id === p.id && t.status !== 'Parked');
+  const items = [...st.map(x => x.status === 'Done'), ...ts.map(t => t.status === 'Done'), ...(cl || []).map(c => !!c.done)];
+  if (items.length) return Math.round(items.filter(Boolean).length / items.length * 100);
   const n = parseInt(p.progress, 10); return Number.isFinite(n) ? n : 0;
 }
 const todoRow = c => `<label class="cl ${c.done ? 'done' : ''}"><input type="checkbox" data-pg-cl="${c.id}" ${c.done ? 'checked' : ''}><span>${esc(c.text)}</span>${c.done && c.done_by ? `<span class="tiny muted">${esc(pname(c.done_by))}</span>` : ''}<button type="button" class="iconbtn" data-pg-cl-del="${c.id}" aria-label="Remove">×</button></label>`;
@@ -749,9 +754,9 @@ function viewProject() {
   ${p.is_big && !stages.length ? '' : `<div class="card"><div class="card-head"><h2>Stages</h2><span class="muted small">${active ? 'Now with ' + esc(pname(active.owner_id) || active.name) : ''}</span></div>
     ${stages.length ? `<div class="stagebar">${stages.map(s => `<div class="sb ${s.status}"><b>${s.ord}. ${esc(s.name)}</b><span>${esc(pname(s.owner_id) || 'no owner')}${s.due ? ' · ' + fmtDay(s.due) : ''}</span></div>`).join('')}</div>`
       : `<div class="empty">No stages yet.${isAdmin() ? ' Add stages if this project moves between people (for example Plan, Build, Test, Approve).' : ''}</div>`}
-    <div class="btnrow">${p.status !== 'Done' && canAdvance && active && next && p.approval_status !== 'pending' ? `<button type="button" class="btn sm ${openCl ? '' : 'pri'}" data-advance ${p.needs_report && !hasReport ? 'disabled title="Upload the report first"' : ''}>${finishLabel}</button>` : ''}
+    <div class="btnrow">${p.status !== 'Done' && canAdvance && active && next && p.approval_status !== 'pending' ? `<button type="button" class="btn sm ${openCl ? '' : 'pri'}" data-advance>${finishLabel}</button>` : ''}
       ${isAdmin() ? `<button type="button" class="btn sm ghost" data-edit-stages>${stages.length ? 'Edit stages' : 'Add stages'}</button>` : ''}</div>
-    ${p.needs_report && !hasReport ? '<p class="small muted" style="margin:8px 0 0">A report is required before this can be finished. Upload it under Files.</p>' : ''}</div>`}
+    ${p.needs_report && !hasReport ? '<p class="small muted" style="margin:8px 0 0">A report is required before the project can be marked complete. Upload it under Files.</p>' : ''}</div>`}
 
   <div class="grid2 pg-grid">
   <div>
@@ -811,8 +816,9 @@ function wireProjectPage() {
     if ('pgUpload' in d) {
       const file = $('[data-pg-file-input]', v).files[0]; if (!file) { toast('Pick a file first'); return; }
       const path = `${p.id}/${Date.now()}-${file.name.replace(/[^\w.\-]+/g, '_')}`; t.disabled = true;
+      const isReport = $('[data-pg-file-report]', v).checked; // read before the upload: the page can redraw while it runs
       return pgAct(async () => { const { error } = await sb.storage.from('attachments').upload(path, file); if (error) throw new Error(error.message);
-        await q(sb.from('attachments').insert({ project_id: p.id, path, name: file.name, is_report: $('[data-pg-file-report]', v).checked, uploaded_by: S.me.id })); toast('Uploaded'); });
+        await q(sb.from('attachments').insert({ project_id: p.id, path, name: file.name, is_report: isReport, uploaded_by: S.me.id })); toast('Uploaded'); });
     }
   };
   v.onchange = e => { const cb = e.target.closest('[data-pg-cl]'); if (!cb) return;
@@ -891,7 +897,7 @@ async function completeProject(p, stages) {
   const cl = S.pd?.cl || [], openCl = cl.filter(c => !c.done).length, openTasks = S.tasks.filter(t => t.project_id === p.id && openT(t)).length;
   const left = [openTasks ? `${openTasks} task(s)` : '', openCl ? `${openCl} checklist item(s)` : ''].filter(Boolean).join(' and ');
   if (left && !confirm(`${left} still open. Mark the project complete anyway?`)) return;
-  if (p.approver_id || !isAdmin()) return advanceProject(p, stages, 0);
+  if (p.approver_id || !isAdmin()) return advanceProject(p, stages, 0, true);
   try {
     const active = stages.find(s => s.status === 'Active');
     if (active) await q(sb.from('project_stages').update({ status: 'Done' }).eq('id', active.id));
@@ -907,10 +913,12 @@ async function reopenProject(p, stages) {
     toast('Reopened'); await refresh(); openProject(p.id);
   } catch (e) { toast(e.message); }
 }
-async function advanceProject(p, stages, openCl) {
-  if (openCl && !confirm(`${openCl} checklist item(s) are still open. Finish anyway?`)) return;
+async function advanceProject(p, stages, openCl, confirmed = false) {
+  const active = stages.find(s => s.status === 'Active');
+  const openTodos = active ? S.tasks.filter(t => t.stage_id === active.id && openT(t)).length : 0;
+  const left = [openTodos ? `${openTodos} to-do(s) in "${active.name}"` : '', openCl ? `${openCl} checklist item(s)` : ''].filter(Boolean).join(' and ');
+  if (!confirmed && left && !confirm(`${left} still open. Finish this step anyway?`)) return;
   try {
-    const active = stages.find(s => s.status === 'Active');
     const next = active ? stages.find(s => s.ord > active.ord && s.status === 'Pending') : null;
     if (active) await q(sb.from('project_stages').update({ status: 'Done' }).eq('id', active.id));
     if (next) {
@@ -940,7 +948,7 @@ function decideApproval(p, decision) {
       const last = stages.at(-1); if (last) await q(sb.from('project_stages').update({ status: 'Active', finished_at: null }).eq('id', last.id));
     }
     await q(sb.from('projects').update(upd).eq('id', p.id));
-    toast(decision === 'approved' ? 'Approved' : 'Sent back');
+    toast(decision === 'approved' ? 'Approved and closed' : 'Sent back');
   }, { submitLabel: decision === 'approved' ? 'Approve' : 'Send back' });
 }
 
@@ -1054,7 +1062,7 @@ document.addEventListener('click', e => {
     return; }
   const hb = e.target.closest('[data-hide]'); if (hb) { e.stopPropagation(); toggleHidden(hb.dataset.hide); return; }
   if (e.target.closest('[data-notes-read]')) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('person_id', S.me.id).is('read_at', null)).then(refresh).catch(err => toast(err.message)); return; }
-  const nt = e.target.closest('[data-note]'); if (nt) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('id', nt.dataset.note)).catch(() => {}); S.notes = S.notes.filter(n => String(n.id) !== nt.dataset.note); openProject(nt.dataset.proj); return; }
+  const nt = e.target.closest('[data-note]'); if (nt) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('id', nt.dataset.note)).catch(() => {}); S.notes = S.notes.filter(n => String(n.id) !== nt.dataset.note); if (nt.dataset.task) openTask(nt.dataset.task); else if (nt.dataset.proj) openProject(nt.dataset.proj); else refresh(); return; }
   const tg = e.target.closest('[data-toggle]'); if (tg) { e.stopPropagation(); const id = tg.dataset.toggle; S.openRows.has(id) ? S.openRows.delete(id) : S.openRows.add(id); render(); return; }
   const dn = e.target.closest('[data-done-task]'); if (dn) { e.stopPropagation(); e.preventDefault(); toggleDone(dn.dataset.doneTask); return; }
   const ws = e.target.closest('[data-wseg] button'); if (ws) { setWork(ws.closest('[data-wseg]').dataset.wseg, ws.dataset.val); return; }
@@ -1104,7 +1112,11 @@ $('#btnForgot').onclick = async () => {
   authMsg(error ? error.message : 'Check your email for a reset link.', error ? 'err' : 'ok');
 };
 
-async function showApp() {
+// Sign-in fires several events at startup; load the app once, not once per event (audit, Dec 9).
+let showing = null;
+function showApp() { return showing ||= showApp_().finally(() => { showing = null; }); }
+async function showApp_() {
+  if (S.me) return;
   const { data: { user } } = await sb.auth.getUser();
   const me = await q(sb.from('people').select('*').eq('email', (user?.email || '').toLowerCase()).maybeSingle());
   if (!me || !me.can_login) { $('#appView').hidden = true; $('#authView').hidden = false; authMsg('You are signed in, but this email is not on the team list. Ask an admin.', 'err'); await sb.auth.signOut(); return; }

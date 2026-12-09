@@ -227,6 +227,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--brand-2);outline
 @media (min-width:600px){.fields.two{grid-template-columns:1fr 1fr}.fields.three{grid-template-columns:1fr 1fr 1fr}}
 .check{display:flex;align-items:center;gap:8px;font-weight:500}
 .check input{width:18px;height:18px;min-height:0}
+.check.field{flex-direction:row;align-items:center;align-self:end;min-height:42px;font-size:.88rem;color:var(--fg)} /* checkbox beside its words, not above them */
+body[data-view=project] .fab{display:none} /* the project page has its own add boxes; the + button only covered them */
 
 .fab{position:fixed;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:31;width:54px;height:54px;border-radius:16px;background:var(--pri);color:var(--pri-fg);border:0;box-shadow:0 6px 18px rgba(0,0,0,.18);cursor:pointer;display:grid;place-items:center}
 .fab svg{width:26px;height:26px}

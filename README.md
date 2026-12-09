@@ -20,7 +20,7 @@ Company task app for Gateway Subs: projects with stages and handoffs, tasks, rou
 
 ## Rules carried over from Grant's sheet
 - One owner per project/task. Moving a deadline needs a reason (kept in History, original due is remembered).
-- Closed on is confirmed by an admin, never automatic.
+- Closed on is set when the approver approves, or by an admin closing it.
 - The app sends and orders nothing outside the company.
 
 ## Sheet sync (installed 2026-12-03)
@@ -40,6 +40,8 @@ Company task app for Gateway Subs: projects with stages and handoffs, tasks, rou
 - Calendar and colors (2026-12-09): a Calendar tab shows due dates for tasks, project deadlines and stage deadlines on a month grid (an agenda list on phones). It opens on your own items; "Whose" switches to Everyone or any one person (including Managers and Staff), "Store" narrows to one store, and checkboxes add routine next-due dates and finished items. Colors are navy and orange (light) with a matching dark mode; --pri is the button color and --side-* the sidebar.
 - Files in Google Drive (2026-12-09, migration 016): uploads wait in the private attachments bucket; the 5-minute pullFromApp run calls sheet-sync files_pending, files each one under Gateway Subs / Task app files / <big project> / <project> (or Tasks without a project / <task>) as gatewaysubscalendar, then files_done stores drive_url and drive_folder_url and deletes the waiting copy. Folders keep the app ID in their Drive description, so renames follow. Remove (uploader or admin) calls remove_attachment; the next run trashes the Drive file and deletes the row.
 - Project page (2026-12-03): opening a project shows stages, a project checklist, tasks with their own to-do lists, files, an Updates feed and history. Progress fills in from all checked boxes (project checklist + task to-dos) and goes to the sheet rounded to 0/25/50/75/100%. With no checkboxes, the hand-picked Progress stays.
-- @mentions in Updates create an in-app notification ("Mentioned you" on Work) and let that person open the project. No email yet.
+- Notifications ("For you" on Work): @mentions in Updates, a project step handed to you ("Your turn"), an approval waiting on you, and a task given to you by someone else. Each also becomes a row on the **Alerts** tab of Grant's sheet (sheet-sync pull returns `alerts`; the Apps Script appends them and calls `alerts_done`, which sets notifications.sheet_sent_at). Instinct reads Alerts, texts the person in "To", and writes "Texted" in Texted?. Rows titled [AUDIT] never go there.
+- Who sees what (2026-12-09, migration 017): admins see everything. Everyone sees the list of big projects, but opening a project, its tasks, files, updates and activity needs `can_open_project` (admin, owner, co-owner, approver, creator, step owner, task owner or mentioned). Only the approver or an admin can approve or send back; only an owner, co-owner or creator can change the approver.
+- Approving a project that is In review closes it (Done + Closed on). When a project becomes Done, its open tasks close with it. The Owner stays the lead; the step bar's "Now with" shows who holds it right now.
 - Anyone can hide a project, task or routine from their own screens (`hidden_items`). Nothing changes in the sheet or for anyone else; the Hidden filter shows them again.
 - Slack DMs for @mentions: edge function `slack-notify` (called by a trigger on `notifications` through pg_net; key in sync_config.slack_hook_secret). The Slack app "Gateway Tasks" is made from `slack-app-manifest.yml`; its Bot User OAuth Token goes in the Supabase Edge Function secret `SLACK_BOT_TOKEN`. People are matched to Slack by email; if someone's Slack email is different, put their Slack member ID in people.slack_id.

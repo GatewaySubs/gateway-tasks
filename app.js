@@ -205,6 +205,7 @@ const listOr = (items, fn, empty) => items.length ? items.map(fn).join('') : `<d
 /* ---------- views ---------- */
 const VIEWS = {
   work: { label: 'Work', icon: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>' },
+  calendar: { label: 'Calendar', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>' },
   routines: { label: 'Routines', icon: '<path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/>' },
   review: { label: 'Review', icon: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>', admin: true },
   inbox: { label: 'Inbox', icon: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>', admin: true },
@@ -222,7 +223,7 @@ function render() {
   renderNav();
   $('#viewTitle').textContent = S.view === 'project' ? 'Project' : VIEWS[S.view].label;
   const v = $('#view'); v.onclick = v.onchange = v.onkeydown = null;
-  v.innerHTML = ({ work: viewWork, routines: viewRoutines, review: viewReview, inbox: viewInbox, project: viewProject })[S.view]();
+  v.innerHTML = ({ work: viewWork, calendar: viewCalendar, routines: viewRoutines, review: viewReview, inbox: viewInbox, project: viewProject })[S.view]();
   if (S.view === 'project') {
     wireProjectPage();
     if (S._refocus) { const sel = S._refocus.startsWith('task:') ? `[data-pg-addtask="${S._refocus.slice(5)}"]` : `[data-pg-cl-new='${S._refocus.replace(/'/g, "\\'")}']`; $(sel)?.focus(); S._refocus = null; }
@@ -360,6 +361,59 @@ function viewWork() {
   ${appr.length ? `<div class="card"><div class="card-head"><h2>Waiting on your approval</h2><span class="chip vio">${appr.length}</span></div>${appr.map(p => workRow({ k: 'P', id: p.id, r: p })).join('')}</div>` : ''}
   ${routs.length && w.scope === 'mine' ? `<div class="card"><div class="card-head"><h2>Your routines due</h2><span class="chip">${routs.length}</span></div>${routs.map(routineRow).join('')}</div>` : ''}
   ${w.mode === 'board' ? workBoard(items) : w.mode === 'project' ? workByProject(items) : workList(items)}`;
+}
+/* ---------- calendar (Hudi, Dec 9): due dates on a month grid; yours by default, switch to anyone, a store, or everyone ---------- */
+function calPrefs() { return S.cal ||= { month: today().slice(0, 7), who: 'me', store: '', routines: false, done: false }; }
+function calItems() {
+  const c = calPrefs(), me = S.me.id, out = [];
+  const whoOk = (x, extra = []) => c.who === 'all' ? true : (owns(x, c.who === 'me' ? me : c.who) || extra.includes(c.who === 'me' ? me : c.who));
+  const storeOk = st => !c.store || st === c.store;
+  for (const t of S.tasks) { if (!t.due || (!c.done && !openT(t)) || isHidden('task', t.id)) continue;
+    if (whoOk(t) && storeOk(t.store)) out.push({ d: t.due, k: 'task', id: t.id, label: t.title, who: ownerOf(t), done: !openT(t) }); }
+  for (const p of S.projects) { if (p.is_big || isHidden('project', p.id)) continue;
+    const st = S.stages.filter(x => x.project_id === p.id);
+    if (p.due && (c.done || openP(p)) && whoOk(p) && storeOk(p.store)) out.push({ d: p.due, k: 'project', id: p.id, label: p.title + ' (deadline)', who: ownerOf(p), done: !openP(p) });
+    for (const g of st) if (g.due && (c.done || g.status !== 'Done') && (c.who === 'all' || g.owner_id === (c.who === 'me' ? me : c.who) || whoOk(p)) && storeOk(p.store))
+      out.push({ d: g.due, k: 'project', id: p.id, label: `${p.title}: ${g.name}`, who: pname(g.owner_id) || ownerOf(p), done: g.status === 'Done' }); }
+  if (c.routines) for (const r of S.routines) { if (!r.active || r.kind !== 'checkoff') continue; const n = routineState(r).next;
+    if (n && whoOk(r) && storeOk(r.store)) out.push({ d: n, k: 'routine', id: r.id, label: r.name, who: ownerOf(r), done: false }); }
+  return out.sort((a, b) => a.d.localeCompare(b.d) || a.k.localeCompare(b.k) || a.label.localeCompare(b.label));
+}
+function calChip(it, t) {
+  const late = !it.done && it.d < t, attr = it.k === 'task' ? `data-open-task="${esc(it.id)}"` : it.k === 'project' ? `data-open-project="${esc(it.id)}"` : `data-open-routine="${esc(it.id)}"`;
+  const showWho = calPrefs().who !== 'me' && it.who;
+  return `<button type="button" class="cchip ${it.k}${it.done ? ' done' : ''}${late ? ' late' : ''}" ${attr} title="${esc(it.label)}${it.who ? ' · ' + esc(it.who) : ''}">${esc(it.label)}${showWho ? `<span class="cwho">${esc(it.who)}</span>` : ''}</button>`;
+}
+function viewCalendar() {
+  const c = calPrefs(), t = today(), items = calItems();
+  const first = c.month + '-01', start = addDays(first, -((parseDay(first).getDay() + 6) % 7));
+  const byDay = {}; items.forEach(it => (byDay[it.d] ||= []).push(it));
+  const days = []; for (let d = start; days.length < 42; d = addDays(d, 1)) { days.push(d); if (days.length >= 35 && days.length % 7 === 0 && d.slice(0, 7) > c.month) break; }
+  const monthName = parseDay(first).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const late = items.filter(it => !it.done && it.d < t && it.d < first);
+  const people = S.people.filter(p => p.active && p.id !== S.me.id);
+  const whoOpts = [['me', 'Mine'], ['all', 'Everyone'], ...people.map(p => [p.id, p.name])];
+  const stores = list('Store');
+  const inMonth = days.filter(d => d.slice(0, 7) === c.month && byDay[d]);
+  return `<div class="toolbar cal-bar">
+    <div class="seg"><button type="button" data-cal-nav="-1" aria-label="Previous month">‹</button><button type="button" data-cal-nav="0">Today</button><button type="button" data-cal-nav="1" aria-label="Next month">›</button></div>
+    <h2 class="cal-title">${esc(monthName)}</h2>
+    <label class="cal-sel"><span>Whose</span><select data-cal="who">${whoOpts.map(([v, l]) => `<option value="${esc(v)}"${c.who === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+    <label class="cal-sel"><span>Store</span><select data-cal="store"><option value="">All stores</option>${stores.map(s2 => `<option${c.store === s2 ? ' selected' : ''}>${esc(s2)}</option>`).join('')}</select></label>
+    <label class="check"><input type="checkbox" data-cal="routines"${c.routines ? ' checked' : ''}> Routines</label>
+    <label class="check"><input type="checkbox" data-cal="done"${c.done ? ' checked' : ''}> Finished</label>
+  </div>
+  <div class="cal-key"><span class="cchip task">Task</span><span class="cchip project">Project or stage</span>${c.routines ? '<span class="cchip routine">Routine</span>' : ''}<span class="cchip late">Overdue</span></div>
+  ${late.length ? `<div class="card cal-late"><div class="card-head"><h2>Overdue from earlier months</h2><span class="chip bad">${late.length}</span></div><div class="cal-list">${late.map(it => `<div class="cal-li"><span class="muted small">${fmtDay(it.d)}</span>${calChip(it, t)}</div>`).join('')}</div></div>` : ''}
+  <div class="cal-grid">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="cal-dow">${d}</div>`).join('')}
+    ${days.map(d => { const its = byDay[d] || [], out = d.slice(0, 7) !== c.month;
+      return `<div class="cal-day${out ? ' out' : ''}${d === t ? ' today' : ''}"><div class="cal-num">${parseDay(d).getDate()}</div>${its.slice(0, 4).map(it => calChip(it, t)).join('')}${its.length > 4 ? `<button type="button" class="cal-more" data-cal-day="${d}">+${its.length - 4} more</button>` : ''}</div>`; }).join('')}
+  </div>
+  <div class="cal-agenda">${inMonth.length ? inMonth.map(d => `<div class="cal-aday${d === t ? ' today' : ''}"><div class="cal-ahead">${parseDay(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</div>${byDay[d].map(it => calChip(it, t)).join('')}</div>`).join('') : '<div class="empty">Nothing due this month.</div>'}</div>`;
+}
+function calDayModal(d) {
+  const t = today(), its = calItems().filter(it => it.d === d);
+  openModal(parseDay(d).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }), `<div class="cal-list">${its.map(it => calChip(it, t)).join('')}</div>`);
 }
 const segBtns2 = (key, opts) => `<div class="seg" data-wseg="${key}">${opts.map(([v, l]) => `<button type="button" data-val="${v}" class="${workPrefs()[key] === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
 async function moveStage(spec, stage) {
@@ -992,6 +1046,8 @@ document.addEventListener('click', e => {
   const tg = e.target.closest('[data-toggle]'); if (tg) { e.stopPropagation(); const id = tg.dataset.toggle; S.openRows.has(id) ? S.openRows.delete(id) : S.openRows.add(id); render(); return; }
   const dn = e.target.closest('[data-done-task]'); if (dn) { e.stopPropagation(); e.preventDefault(); toggleDone(dn.dataset.doneTask); return; }
   const ws = e.target.closest('[data-wseg] button'); if (ws) { setWork(ws.closest('[data-wseg]').dataset.wseg, ws.dataset.val); return; }
+  const cn = e.target.closest('[data-cal-nav]'); if (cn) { const c = calPrefs(), n = +cn.dataset.calNav; c.month = n ? addMonths(c.month + '-01', n).slice(0, 7) : today().slice(0, 7); render(); return; }
+  const cd = e.target.closest('[data-cal-day]'); if (cd) { calDayModal(cd.dataset.calDay); return; }
   const t = e.target.closest('[data-view],[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');
   if (!t) return;
   if (t.dataset.routineDone) { e.stopPropagation(); routineDone(t.dataset.routineDone); return; }
@@ -1005,6 +1061,7 @@ document.addEventListener('click', e => {
   if (t.closest('[data-seg]')) { S.filters[t.closest('[data-seg]').dataset.seg] = t.dataset.val; render(); return; }
   ({ 'new-project': () => newProject(), 'quick-add': () => quickAdd(), 'new-routine': () => newRoutine() })[t.dataset.act]?.();
 });
+document.addEventListener('change', e => { const k = e.target.dataset?.cal; if (!k) return; const c = calPrefs(); c[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; render(); });
 document.addEventListener('input', e => { if (e.target.id === 'q') { S.filters.q = e.target.value; S._focusQ = true; render(); } });
 $('#fab').onclick = () => quickAdd();
 // Board drag and drop (computer): drop a card on a column to change its Stage.

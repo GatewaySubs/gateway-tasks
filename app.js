@@ -507,7 +507,7 @@ async function openTask(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   const [checklist, files, acts] = await Promise.all([
     q(sb.from('checklist_items').select('*').eq('task_id', id).order('ord')),
-    q(sb.from('attachments').select('*').eq('task_id', id).order('created_at')),
+    q(sb.from('attachments').select('*').eq('task_id', id).is('removed_at', null).order('created_at')),
     q(sb.from('activity').select('*').eq('entity_id', id).order('at', { ascending: false }).limit(30)),
   ]);
   const flag = taskFlag(t);
@@ -554,9 +554,16 @@ function checklistBlock(items, ref) {
     <div data-cl-wrap>${items.map(c => `<div class="cl ${c.done ? 'done' : ''}"><input type="checkbox" data-cl-toggle="${c.id}" ${c.done ? 'checked' : ''}><span>${esc(c.text)}</span>${c.done && c.done_by ? `<span class="tiny muted">${esc(pname(c.done_by))}</span>` : ''}<button type="button" class="iconbtn" data-cl-del="${c.id}" aria-label="Remove">×</button></div>`).join('') || '<div class="empty">No checklist items.</div>'}</div>
     <div class="dynrow" style="margin-top:6px"><input data-cl-new placeholder="Add a checklist item"><button type="button" class="btn sm" data-cl-add='${esc(JSON.stringify(ref))}'>Add</button></div></div>`;
 }
+// Files live in Google Drive (Dec 9). A new upload waits in the app until the sheet sync files it in Drive (within about 5 minutes).
+const canRemoveFile = f => isAdmin() || f.uploaded_by === S.me.id;
+function fileRow(f, openAttr) {
+  const name = f.drive_url ? `<a href="${esc(f.drive_url)}" target="_blank" rel="noopener">${esc(f.name)}</a>` : `<a href="#" ${openAttr}="${esc(f.path)}">${esc(f.name)}</a>`;
+  const where = f.drive_url ? (f.drive_folder_url ? ` <a class="tiny" href="${esc(f.drive_folder_url)}" target="_blank" rel="noopener">Drive folder</a>` : '') : ' <span class="chip">Saving to Drive…</span>';
+  return `<div class="cl" data-file-row="${f.id}"><span>${name}${f.is_report ? ' <span class="chip ok">Report</span>' : ''}${where}</span><span class="tiny muted">${esc(pname(f.uploaded_by))} · ${fmtTs(f.created_at)}${canRemoveFile(f) ? ` <button type="button" class="btn sm ghost" data-file-remove="${f.id}" data-file-name="${esc(f.name)}">Remove</button>` : ''}</span></div>`;
+}
 function filesBlock(files, ref) {
   return `<div class="section"><span class="eyebrow">Reports and files</span>
-    ${files.map(f => `<div class="cl"><span><a href="#" data-file="${esc(f.path)}">${esc(f.name)}</a> ${f.is_report ? '<span class="chip ok">Report</span>' : ''}</span><span class="tiny muted">${esc(pname(f.uploaded_by))} · ${fmtTs(f.created_at)}</span></div>`).join('') || '<div class="empty">No files yet.</div>'}
+    ${files.map(f => fileRow(f, 'data-file')).join('') || '<div class="empty">No files yet.</div>'}
     <div class="dynrow" style="margin-top:6px"><input type="file" data-file-input><label class="check tiny"><input type="checkbox" data-file-report> It's the report</label><button type="button" class="btn sm" data-file-upload='${esc(JSON.stringify(ref))}'>Upload</button></div></div>`;
 }
 const activityList = acts => acts.length ? acts.map(a => `<div class="act"><b>${esc(a.by_label || pname(a.by_id) || 'System')}</b> · <span class="muted">${fmtTs(a.at)}</span><br>${esc(a.what)}</div>`).join('') : '<div class="empty">No history yet.</div>';
@@ -678,7 +685,7 @@ async function loadPD() {
   const taskIds = S.tasks.filter(t => t.project_id === id).map(t => t.id);
   const [cl, files, acts, ups] = await Promise.all([
     q(sb.from('checklist_items').select('*').or(`project_id.eq.${id}${taskIds.length ? `,task_id.in.(${taskIds.join(',')})` : ''}`).order('ord')),
-    q(sb.from('attachments').select('*').eq('project_id', id).order('created_at')),
+    q(sb.from('attachments').select('*').eq('project_id', id).is('removed_at', null).order('created_at')),
     q(sb.from('activity').select('*').eq('project_id', id).order('at', { ascending: false }).limit(60)),
     q(sb.from('updates').select('*').eq('project_id', id).order('created_at', { ascending: false }).limit(100)),
   ]);
@@ -762,7 +769,7 @@ function viewProject() {
       <p class="tiny muted" style="margin:6px 0 0">${stages.length ? "New to-dos go to that step's owner." : `New tasks go to ${esc(pname(p.owner_id) || 'nobody yet')}.`} Tap one to change its owner, due date or details.</p></div>
 
     <div class="card"><div class="card-head"><h2>Files</h2></div>
-      ${(pd?.files || []).map(f => `<div class="cl"><span><a href="#" data-pg-file="${esc(f.path)}">${esc(f.name)}</a> ${f.is_report ? '<span class="chip ok">Report</span>' : ''}</span><span class="tiny muted">${esc(pname(f.uploaded_by))} · ${fmtTs(f.created_at)}</span></div>`).join('') || '<div class="empty">No files yet.</div>'}
+      ${(pd?.files || []).map(f => fileRow(f, 'data-pg-file')).join('') || '<div class="empty">No files yet.</div>'}
       <div class="dynrow" style="margin-top:6px"><input type="file" data-pg-file-input><label class="check tiny"><input type="checkbox" data-pg-file-report> It's the report</label><button type="button" class="btn sm" data-pg-upload>Upload</button></div></div>
   </div>
   <div>
@@ -1040,6 +1047,11 @@ function changePassword() {
 
 /* ---------- events ---------- */
 document.addEventListener('click', e => {
+  const fr = e.target.closest('[data-file-remove]');
+  if (fr) { e.preventDefault(); e.stopPropagation();
+    if (!confirm(`Remove "${fr.dataset.fileName}"? It moves to Google Drive's trash, where it can be restored for 30 days.`)) return;
+    q(sb.rpc('remove_attachment', { aid: fr.dataset.fileRemove })).then(() => { fr.closest('[data-file-row]')?.remove(); toast('File removed'); if (S.view === 'project') refresh(); }).catch(err => toast(err.message));
+    return; }
   const hb = e.target.closest('[data-hide]'); if (hb) { e.stopPropagation(); toggleHidden(hb.dataset.hide); return; }
   if (e.target.closest('[data-notes-read]')) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('person_id', S.me.id).is('read_at', null)).then(refresh).catch(err => toast(err.message)); return; }
   const nt = e.target.closest('[data-note]'); if (nt) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('id', nt.dataset.note)).catch(() => {}); S.notes = S.notes.filter(n => String(n.id) !== nt.dataset.note); openProject(nt.dataset.proj); return; }

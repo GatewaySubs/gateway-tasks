@@ -50,7 +50,10 @@ function projectFlag(p) {
 }
 // Owner as the sheet shows it: a team member, or text like "Grant/Brandon" / "Team" kept from the sheet.
 const PROGRESS = ['0%', '25%', '50%', '75%', '100%']; // same dropdown as the sheet
-const ownerOf = x => pname(x.owner_id) || x.owner_label || '';
+// Main owner plus co-owners (Dec 9: some work is owned by more than one person).
+const ownersOf = x => [x.owner_id, ...(x.co_owner_ids || [])].filter(Boolean);
+const owns = (x, id) => ownersOf(x).includes(id);
+const ownerOf = x => ownersOf(x).map(pname).filter(Boolean).join(' / ') || x.owner_label || '';
 function taskFlag(x) {
   if (x.status === 'Done') return x.closed_on ? '' : 'DONE: ADD DATE';
   if (x.status === 'Parked') return '';
@@ -140,16 +143,18 @@ const F = {
   area: (name, label, val = '', attrs = '') => `<div class="field"><label>${label}</label><textarea name="${name}" ${attrs}>${esc(val)}</textarea></div>`,
   select: (name, label, options, val, blank = true) => `<div class="field"><label>${label}</label><select name="${name}">${blank ? opt('', '—', val) : ''}${options.map(o => Array.isArray(o) ? opt(o[0], o[1], val) : opt(o, o, val)).join('')}</select></div>`,
   people: (name, label, val, loginOnly = false) => F.select(name, label, S.people.filter(p => p.active && (!loginOnly || p.can_login)).map(p => [p.id, p.name]), val),
+  also: (vals = []) => `<div class="field"><label>Also owned by</label><div class="also">${S.people.filter(p => p.active).map(p => `<label class="check"><input type="checkbox" name="co_owner_ids" value="${p.id}" ${(vals || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('')}</div></div>`,
   check: (name, label, on) => `<label class="check field"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}> ${label}</label>`,
 };
 const nz = v => (v === '' || v == null) ? null : v;
+const coOf = fd => fd.getAll('co_owner_ids').filter(Boolean);
 
 /* ---------- visibility helpers for "My work" ---------- */
 const myStages = () => S.stages.filter(s => s.owner_id === S.me.id && s.status === 'Active');
-const myProjects = () => S.projects.filter(p => openP(p) && p.owner_id === S.me.id);
-const myTasks = () => S.tasks.filter(t => openT(t) && t.owner_id === S.me.id);
+const myProjects = () => S.projects.filter(p => openP(p) && owns(p, S.me.id));
+const myTasks = () => S.tasks.filter(t => openT(t) && owns(t, S.me.id));
 const myApprovals = () => S.projects.filter(p => p.approval_status === 'pending' && p.approver_id === S.me.id);
-const myRoutines = () => S.routines.filter(r => r.active && r.owner_id === S.me.id && !isHidden('routine', r.id));
+const myRoutines = () => S.routines.filter(r => r.active && owns(r, S.me.id) && !isHidden('routine', r.id));
 
 /* ---------- rows ---------- */
 function projectRow(p) {
@@ -175,7 +180,7 @@ function routineRow(r) {
     <div class="meta"><span>${esc(r.area)}</span><span>${esc(r.cadence)}</span><span>${esc(ownerOf(r) || 'No owner')}</span>
       ${r.kind === 'checkoff' ? flagChip(st.status === 'On track' ? '' : st.status) : '<span class="chip">Responsibility</span>'}
       ${st.last ? `<span>Last ${fmtDay(st.last)}</span>` : ''}${st.next ? `<span>Next ${fmtDay(st.next)}</span>` : ''}</div></div>
-    ${r.kind === 'checkoff' && (isAdmin() || r.owner_id === S.me.id) ? `<button class="btn sm" data-routine-done="${r.id}">Done</button>` : ''}</div>`;
+    ${r.kind === 'checkoff' && (isAdmin() || owns(r, S.me.id)) ? `<button class="btn sm" data-routine-done="${r.id}">Done</button>` : ''}</div>`;
 }
 const doneBtn = t => { const d = t.status === 'Done';
   return `<button class="ckbtn${d ? ' on' : ''}" data-done-task="${esc(t.id)}" aria-label="${d ? 'Reopen task' : 'Mark task done'}" title="${d ? 'Done. Tap to reopen' : 'Mark done'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`; };
@@ -253,9 +258,9 @@ function attention(it) {
 }
 function workItems() {
   const w = workPrefs(), me = S.me.id;
-  const mineP = p => p.owner_id === me || p.approver_id === me || S.stages.some(s => s.project_id === p.id && s.owner_id === me && s.status === 'Active');
+  const mineP = p => owns(p, me) || p.approver_id === me || S.stages.some(s => s.project_id === p.id && s.owner_id === me && s.status === 'Active');
   let P = S.projects, T = S.tasks;
-  if (w.scope === 'mine') { const ids = new Set(P.filter(mineP).map(p => p.id)); P = P.filter(p => ids.has(p.id)); T = T.filter(t => t.owner_id === me || ids.has(t.project_id)); }
+  if (w.scope === 'mine') { const ids = new Set(P.filter(mineP).map(p => p.id)); P = P.filter(p => ids.has(p.id)); T = T.filter(t => owns(t, me) || ids.has(t.project_id)); }
   let items = [...P.map(r => ({ k: 'P', id: r.id, r })), ...T.map(r => ({ k: 'T', id: r.id, r }))];
   const hid = it => isHidden(it.k === 'P' ? 'project' : 'task', it.id);
   items = items.filter(it => w.show === 'hidden' ? hid(it) : !hid(it) && (w.show === 'all' ? true : w.show === 'done' ? !isOpen(it) : isOpen(it) || S.justDone?.has(it.id) || !archivedR(it.r)));
@@ -265,7 +270,7 @@ function workItems() {
 function workGroup(it) {
   const w = workPrefs(), r = it.r;
   if (S.justDone?.has(it.id) && S.jdGroup?.[it.id]) return S.jdGroup[it.id];
-  if (w.mode === 'person') { const o = ownerOf(r); const i = S.people.findIndex(p => p.id === r.owner_id); return [o || 'No owner', i >= 0 ? i : o ? 500 : 999]; }
+  if (w.mode === 'person') { const o = pname(r.owner_id) || r.owner_label || ''; const i = S.people.findIndex(p => p.id === r.owner_id); return [o || 'No owner', i >= 0 ? i : o ? 500 : 999]; }
   if (w.mode === 'area') return it.k === 'P' ? [r.area || 'Other', 0] : [r.store ? r.store : 'Other', 1];
   if (attention(it)) return ['Needs attention', 0];
   if (r.due && r.due <= addDays(today(), 7)) return ['Due this week', 1];
@@ -372,8 +377,8 @@ const segBtns = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([
 
 function viewRoutines() {
   const f = S.filters.routines;
-  let rows = S.routines.filter(r => r.active).filter(r => f === 'hidden' ? isHidden('routine', r.id) : !isHidden('routine', r.id)).filter(r => f === 'hidden' ? true : f === 'mine' ? r.owner_id === S.me.id : f === 'due' ? r.kind === 'checkoff' && !['On track', 'Responsibility'].includes(routineState(r).status) : f === 'resp' ? r.kind === 'responsibility' : true);
-  rows = rows.filter(r => matchQ(r.name, r.area, pname(r.owner_id)));
+  let rows = S.routines.filter(r => r.active).filter(r => f === 'hidden' ? isHidden('routine', r.id) : !isHidden('routine', r.id)).filter(r => f === 'hidden' ? true : f === 'mine' ? owns(r, S.me.id) : f === 'due' ? r.kind === 'checkoff' && !['On track', 'Responsibility'].includes(routineState(r).status) : f === 'resp' ? r.kind === 'responsibility' : true);
+  rows = rows.filter(r => matchQ(r.name, r.area, ownerOf(r)));
   const groups = {}; rows.forEach(r => (groups[`${r.area} · ${r.cadence}`] ||= []).push(r));
   return `<div class="toolbar">${segBtns('routines', [['mine', 'Mine'], ['due', 'Due / missed'], ['resp', 'Responsibilities'], ['all', 'All'], ['hidden', 'Hidden']])}${searchBox()}
     ${isAdmin() ? '<button class="btn" data-act="new-routine">Add routine</button>' : ''}</div>
@@ -404,8 +409,8 @@ function viewReview() {
     ${stat(S.routines.filter(r => r.active && !r.owner_id && !r.owner_label).length, 'Routines, no owner')}</div></div>
   <div class="card"><div class="card-head"><h2>Load by owner</h2><span class="muted small">Max 3 P1 each</span></div>
     <table class="load"><thead><tr><th>Owner</th><th class="n">Projects</th><th class="n">P1</th><th class="n">Overdue</th><th class="n">Waiting</th><th class="n">Tasks</th><th>Check</th></tr></thead><tbody>
-    ${owners.map(o => { const mine = P.filter(p => p.owner_id === o.id && openP(p)); const p1 = mine.filter(p => p.priority === 'P1').length;
-      return `<tr><td>${esc(o.name)}</td><td class="n">${mine.length}</td><td class="n">${p1}</td><td class="n">${mine.filter(p => p.due && p.due < t).length}</td><td class="n">${P.filter(p => p.owner_id === o.id && p.status === 'Waiting on').length}</td><td class="n">${T.filter(x => x.owner_id === o.id && openT(x)).length}</td><td>${p1 > 3 ? '<span class="chip bad">Over limit</span>' : '<span class="chip ok">OK</span>'}</td></tr>`; }).join('')}
+    ${owners.map(o => { const mine = P.filter(p => owns(p, o.id) && openP(p)); const p1 = mine.filter(p => p.priority === 'P1').length;
+      return `<tr><td>${esc(o.name)}</td><td class="n">${mine.length}</td><td class="n">${p1}</td><td class="n">${mine.filter(p => p.due && p.due < t).length}</td><td class="n">${P.filter(p => owns(p, o.id) && p.status === 'Waiting on').length}</td><td class="n">${T.filter(x => x.owner_id === o.id && openT(x)).length}</td><td>${p1 > 3 ? '<span class="chip bad">Over limit</span>' : '<span class="chip ok">OK</span>'}</td></tr>`; }).join('')}
     </tbody></table></div>
   <div class="grid2">
     <div class="card"><div class="card-head"><h2>Needs attention</h2><span class="chip">${flagged.length}</span></div>
@@ -428,10 +433,11 @@ function quickAdd(prefill = {}) {
   openModal('Add task', `
     ${F.text('title', 'What needs to get done', prefill.title || '', 'required autocomplete="off"')}
     <div class="fields three">${F.people('owner_id', 'Owner', prefill.owner_id ?? null)}${F.select('store', 'Store', list('Store'), prefill.store)}${F.date('due', 'Due', prefill.due)}</div>
+    ${F.also(prefill.co_owner_ids)}
     <div class="fields three">${F.select('priority', 'Priority', list('Micro priority'), prefill.priority || 'Normal', false)}${F.select('type', 'Type', list('Micro type'), prefill.type)}
       ${F.select('project_id', 'Part of project', S.projects.filter(openP).map(p => [p.id, `${p.id} ${p.title.slice(0, 50)}`]), prefill.project_id)}</div>
     ${F.area('notes', 'Notes', prefill.notes || '')}${F.text('source', 'Where it came from', prefill.source || '')}`, async fd => {
-    const row = { title: fd.get('title').trim(), owner_id: nz(fd.get('owner_id')), store: nz(fd.get('store')), due: nz(fd.get('due')), priority: fd.get('priority'),
+    const row = { title: fd.get('title').trim(), owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd), store: nz(fd.get('store')), due: nz(fd.get('due')), priority: fd.get('priority'),
       type: nz(fd.get('type')), project_id: nz(fd.get('project_id')), notes: nz(fd.get('notes')), source: nz(fd.get('source')),
       scope: ['All shops', null].includes(nz(fd.get('store'))) ? 'Company-wide' : 'Store' };
     const [t] = await q(sb.from('tasks').insert(row).select());
@@ -456,7 +462,8 @@ async function openTask(id) {
     ${t.project_id && proj(t.project_id) ? `<div class="notice info">Part of <a href="#" data-open-project="${esc(t.project_id)}">${esc(t.project_id)} ${esc(proj(t.project_id).title)}</a></div>` : ''}
     ${F.text('title', 'Task', t.title, 'required')}
     <div class="fields three">${F.people('owner_id', 'Owner', t.owner_id)}${F.select('status', 'Status', TASK_STATUSES, t.status, false)}${F.date('due', 'Due', t.due)}</div>
-    ${!t.owner_id && t.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(t.owner_label)}</b>. Pick one person above to replace it.</p>` : ''}
+    ${F.also(t.co_owner_ids)}
+    ${!t.owner_id && t.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(t.owner_label)}</b>. Pick the owner (and anyone who shares it) above to replace it.</p>` : ''}
     <div class="fields three">${F.select('priority', 'Priority', list('Micro priority'), t.priority, false)}${F.select('store', 'Store', list('Store'), t.store)}${F.select('type', 'Type', list('Micro type'), t.type)}</div>
     <div class="fields two">${F.select('project_id', 'Part of project', S.projects.map(p => [p.id, `${p.id} ${p.title.slice(0, 60)}`]), t.project_id)}<div class="field" data-step-field><label>Step</label><select name="stage_id">${stepOpts(t.project_id, t.stage_id)}</select></div></div>
     ${F.area('notes', 'Next step / notes', t.notes)}${F.text('blocked_by', 'Blocked by / needs', t.blocked_by)}
@@ -471,7 +478,7 @@ async function openTask(id) {
     <div class="btnrow"><button type="button" class="btn sm ghost" data-hide="task:${esc(id)}">${isHidden('task', id) ? 'Unhide' : 'Hide from my screens'}</button>${isAdmin() || t.created_by === S.me.id ? `<button type="button" class="btn sm ghost danger" data-del-task="${esc(id)}">Delete task</button>` : ''}</div>`,
   async fd => {
     const due = nz(fd.get('due'));
-    const upd = { title: fd.get('title').trim(), owner_id: nz(fd.get('owner_id')), status: fd.get('status'), due, priority: fd.get('priority'),
+    const upd = { title: fd.get('title').trim(), owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd), status: fd.get('status'), due, priority: fd.get('priority'),
       store: nz(fd.get('store')), type: nz(fd.get('type')), project_id: nz(fd.get('project_id')), stage_id: stepFor(nz(fd.get('project_id')), nz(fd.get('stage_id'))), notes: nz(fd.get('notes')), blocked_by: nz(fd.get('blocked_by')),
       user_notes: nz(fd.get('user_notes')), progress: nz(fd.get('progress')), ...waitingUpd(fd, t),
       change_note: nz(fd.get('change_note')), updated_via: 'app' };
@@ -549,6 +556,7 @@ function newProject(prefill = {}) {
   openModal('New project', `
     ${F.text('title', 'Project', prefill.title || '', 'required autocomplete="off"')}
     <div class="fields three">${F.people('owner_id', 'Owner', prefill.owner_id || '')}${F.date('due', 'Deadline', prefill.due)}${F.select('priority', 'Priority', list('Priority'), prefill.priority || 'P2', false)}</div>
+    ${F.also(prefill.co_owner_ids)}
     <div class="fields two">${F.select('area', 'Area', list('Area'), prefill.area)}${F.text('stores', 'Store(s)', prefill.stores || 'All')}</div>
     <div class="fields two">${F.select('parent_id', 'Part of big project', bigOpts(), prefill.parent_id)}${F.check('is_big', 'This is a big project (it holds sub-projects)', !!prefill.is_big)}</div>
     ${F.area('done_means', 'Done means (how we know it is finished)', '')}
@@ -572,7 +580,7 @@ function newProject(prefill = {}) {
     const [p] = await q(sb.from('projects').insert({
       title: fd.get('title').trim(), area: nz(fd.get('area')), priority: fd.get('priority'), due: nz(fd.get('due')), stores: nz(fd.get('stores')),
       done_means: nz(fd.get('done_means')), needs_report: !!fd.get('needs_report'), approver_id: nz(fd.get('approver_id')), source: nz(fd.get('source')),
-      owner_id: owner, status: 'Not started', is_big: !!fd.get('is_big'), parent_id: fd.get('is_big') ? null : nz(fd.get('parent_id')),
+      owner_id: owner, co_owner_ids: coOf(fd), status: 'Not started', is_big: !!fd.get('is_big'), parent_id: fd.get('is_big') ? null : nz(fd.get('parent_id')),
     }).select());
     let stageRows = [];
     if (named.length) stageRows = await q(sb.from('project_stages').insert(named.map((st, i) => ({ project_id: p.id, name: st.name, owner_id: st.owner_id || owner, due: st.due, ord: i + 1, status: i === 0 ? 'Active' : 'Pending' }))).select());
@@ -646,7 +654,7 @@ function viewProject() {
   const subs = S.tasks.filter(t => t.project_id === p.id).sort((a, b) => (openT(b) - openT(a)) || (a.due || '9999').localeCompare(b.due || '9999') || a.id.localeCompare(b.id));
   const cl = pd?.cl || [], projCl = cl.filter(c => c.project_id === p.id && !c.task_id);
   const pct = projectProgress(p, pd ? cl : null);
-  const canAdvance = isAdmin() || (active ? active.owner_id === S.me.id : p.owner_id === S.me.id);
+  const canAdvance = isAdmin() || (active ? active.owner_id === S.me.id : owns(p, S.me.id));
   const isApprover = p.approval_status === 'pending' && (p.approver_id === S.me.id || isAdmin());
   const hasReport = (pd?.files || []).some(f => f.is_report);
   const openCl = cl.filter(c => !c.done).length;
@@ -766,8 +774,9 @@ function editProject(id) {
     ${F.text('title', 'Project', p.title, 'required')}
     <div class="fields three">${F.select('status', 'Status', PROJECT_STATUSES, p.status, false)}${F.select('priority', 'Priority', list('Priority'), p.priority)}${F.date('due', 'Deadline', p.due)}</div>
     <div class="fields three">${F.people('owner_id', 'Current owner', p.owner_id)}${F.select('area', 'Area', list('Area'), p.area)}${F.text('stores', 'Store(s)', p.stores)}</div>
+    ${F.also(p.co_owner_ids)}
     <div class="fields two">${F.select('parent_id', 'Part of big project', bigOpts(p.id), p.parent_id)}${F.check('is_big', 'This is a big project (it holds sub-projects)', p.is_big)}</div>
-    ${!p.owner_id && p.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(p.owner_label)}</b>. Pick one person above to replace it.</p>` : ''}
+    ${!p.owner_id && p.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(p.owner_label)}</b>. Pick the owner (and anyone who shares it) above to replace it.</p>` : ''}
     ${F.area('done_means', 'Done means', p.done_means)}${F.area('next_step', 'Next step', p.next_step)}${F.text('blocked_by', 'Blocked by / needs', p.blocked_by)}
     ${F.area('user_notes', 'Notes (add yours here)', p.user_notes)}<div class="fields two">${F.people('waiting_on_id', 'Waiting on (who)', p.waiting_on_id)}${F.select('progress', 'Progress (fills in from checklists once there are any)', PROGRESS, p.progress)}</div>
     ${!p.waiting_on_id && p.waiting_on_label ? `<p class="small muted">Waiting on, from the sheet: <b>${esc(p.waiting_on_label)}</b>.</p>` : ''}
@@ -778,7 +787,7 @@ function editProject(id) {
     <dl class="kv small"><dt>Added</dt><dd>${fmtDay(p.added)}</dd><dt>Original due</dt><dd>${fmtDay(p.original_due) || '—'}</dd><dt>Source</dt><dd>${esc(p.source || '—')}</dd><dt>Last update</dt><dd>${esc(p.last_update || '—')}</dd></dl>`,
   async fd => {
     const due = nz(fd.get('due'));
-    const upd = { title: fd.get('title').trim(), status: fd.get('status'), priority: nz(fd.get('priority')), due, owner_id: nz(fd.get('owner_id')), area: nz(fd.get('area')),
+    const upd = { title: fd.get('title').trim(), status: fd.get('status'), priority: nz(fd.get('priority')), due, owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd), area: nz(fd.get('area')),
       stores: nz(fd.get('stores')), done_means: nz(fd.get('done_means')), next_step: nz(fd.get('next_step')), blocked_by: nz(fd.get('blocked_by')),
       depends_on: nz(fd.get('depends_on')), approver_id: nz(fd.get('approver_id')), needs_report: !!fd.get('needs_report'),
       is_big: !!fd.get('is_big'), parent_id: fd.get('is_big') ? null : nz(fd.get('parent_id')),
@@ -805,7 +814,7 @@ async function toggleHidden(spec) {
 
 function completeBar(p, { canAdvance, next, hasReport, subs }) {
   const ck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px;vertical-align:-3px;margin-right:6px"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-  const mayReopen = isAdmin() || p.owner_id === S.me.id;
+  const mayReopen = isAdmin() || owns(p, S.me.id);
   if (p.status === 'Done') return `<div class="notice ok pg-complete">${ck}Completed${p.closed_on ? ' ' + fmtDay(p.closed_on) : ''}${mayReopen ? '<button type="button" class="btn sm ghost" data-reopen-project>Reopen</button>' : ''}</div>`;
   if (p.approval_status === 'pending') return '';
   if (p.status === 'In review') return isAdmin()
@@ -907,20 +916,20 @@ async function openRoutine(id) {
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px"><span class="chip">${esc(r.area)}</span><span class="chip">${esc(r.cadence)}</span>${r.kind === 'checkoff' ? flagChip(st.status) : '<span class="chip">Responsibility</span>'}</div>
     ${isAdmin() ? `${F.text('name', 'Routine', r.name, 'required')}
       <div class="fields three">${F.select('area', 'Area', ['Ops', 'Marketing', ...list('Area').filter(a => !['Ops', 'Marketing'].includes(a))], r.area, false)}${F.select('cadence', 'How often', list('Cadence'), r.cadence, false)}${F.select('kind', 'Kind', [['checkoff', 'Check off each time'], ['responsibility', 'Standing responsibility']], r.kind, false)}</div>
-      <div class="fields two">${F.people('owner_id', 'Owner', r.owner_id)}${F.select('store', 'Store', list('Store'), r.store)}</div>
+      <div class="fields two">${F.people('owner_id', 'Owner', r.owner_id)}${F.select('store', 'Store', list('Store'), r.store)}</div>${F.also(r.co_owner_ids)}
       ${F.area('note', 'Note', r.note)}${F.check('active', 'Active', r.active)}` : `<dl class="kv small"><dt>Owner</dt><dd>${esc(ownerOf(r) || '—')}</dd><dt>Note</dt><dd>${esc(r.note || '—')}</dd></dl>`}
     <div class="btnrow" style="margin-top:0"><button type="button" class="btn sm ghost" data-hide="routine:${r.id}">${isHidden('routine', r.id) ? 'Unhide' : 'Hide from my screens'}</button></div>
     ${r.kind === 'checkoff' ? `<div class="section"><span class="eyebrow">Recent check-offs</span>${logs.map(l => `<div class="act">${fmtDay(l.done_on)} · ${esc(pname(l.done_by))}${l.note ? ' · ' + esc(l.note) : ''}</div>`).join('') || '<div class="empty">Never logged.</div>'}</div>` : ''}`,
   isAdmin() ? async fd => {
-    await q(sb.from('routines').update({ name: fd.get('name').trim(), area: fd.get('area'), cadence: fd.get('cadence'), kind: fd.get('kind'), owner_id: nz(fd.get('owner_id')), store: nz(fd.get('store')), note: nz(fd.get('note')), active: !!fd.get('active'), updated_via: 'app' }).eq('id', r.id));
+    await q(sb.from('routines').update({ name: fd.get('name').trim(), area: fd.get('area'), cadence: fd.get('cadence'), kind: fd.get('kind'), owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd), store: nz(fd.get('store')), note: nz(fd.get('note')), active: !!fd.get('active'), updated_via: 'app' }).eq('id', r.id));
     toast('Saved');
   } : null);
 }
 function newRoutine() {
   openModal('Add routine', `${F.text('name', 'Routine', '', 'required')}
     <div class="fields three">${F.select('area', 'Area', ['Ops', 'Marketing', ...list('Area').filter(a => !['Ops', 'Marketing'].includes(a))], 'Ops', false)}${F.select('cadence', 'How often', list('Cadence'), 'Weekly', false)}${F.select('kind', 'Kind', [['checkoff', 'Check off each time'], ['responsibility', 'Standing responsibility']], 'checkoff', false)}</div>
-    <div class="fields two">${F.people('owner_id', 'Owner', null)}${F.select('store', 'Store', list('Store'), null)}</div>`, async fd => {
-    await q(sb.from('routines').insert({ name: fd.get('name').trim(), area: fd.get('area'), cadence: fd.get('cadence'), kind: fd.get('kind'), owner_id: nz(fd.get('owner_id')), store: nz(fd.get('store')) }));
+    <div class="fields two">${F.people('owner_id', 'Owner', null)}${F.select('store', 'Store', list('Store'), null)}</div>${F.also([])}`, async fd => {
+    await q(sb.from('routines').insert({ name: fd.get('name').trim(), area: fd.get('area'), cadence: fd.get('cadence'), kind: fd.get('kind'), owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd), store: nz(fd.get('store')) }));
     toast('Routine added');
   });
 }
@@ -930,7 +939,8 @@ async function inboxDecide(id, kind) {
   const i = S.inbox.find(x => x.id === id); if (!i) return;
   if (kind === 'dismiss') { try { await q(sb.from('inbox').update({ status: 'dismissed', decided_by: S.me.id, decided_at: new Date().toISOString() }).eq('id', id)); toast('Dismissed'); refresh(); } catch (e) { toast(e.message); } return; }
   const source = [i.mentioned_by, i.where_from, i.when_text].filter(Boolean).join(', ') + ` (via ${i.source})`;
-  const pre = { title: i.text, owner_id: ownerByName(i.suggested_owner), store: list('Store').includes(i.suggested_store) ? i.suggested_store : null, source, _inbox: id };
+  const sugg = String(i.suggested_owner || '').split(/\s*(?:\/|,|&|\+|\band\b)\s*/i).map(ownerByName).filter(Boolean);
+  const pre = { title: i.text, owner_id: sugg[0] || null, co_owner_ids: sugg.slice(1), store: list('Store').includes(i.suggested_store) ? i.suggested_store : null, source, _inbox: id };
   kind === 'task' ? quickAdd(pre) : newProject(pre);
 }
 

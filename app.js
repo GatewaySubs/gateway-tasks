@@ -135,7 +135,7 @@ function openModal(title, html, onSubmit, opts = {}) {
   return form;
 }
 function closeModal() { const had = $('#modalRoot').innerHTML; $('#modalRoot').innerHTML = ''; if (had && S.view === 'project' && S.me) loadPD().then(render).catch(() => {}); }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.querySelector('.dd-menu:not([hidden])')) return closeDDs(); closeModal(); } });
 
 const opt = (v, label, sel) => `<option value="${esc(v)}" ${String(v) === String(sel ?? '') ? 'selected' : ''}>${esc(label ?? v)}</option>`;
 const F = {
@@ -379,12 +379,13 @@ function calItems() {
   const c = calPrefs(), me = S.me.id, out = [];
   const whoOk = (x, extra = []) => c.who === 'all' ? true : (owns(x, c.who === 'me' ? me : c.who) || extra.includes(c.who === 'me' ? me : c.who));
   const storeOk = st => !c.store || st === c.store;
+  const storesOk = st => !c.store || !st || String(st).replace(/[{}]/g, '').split(',').map(x => x.trim()).some(x => x === c.store || /^all( shops)?$/i.test(x));
   for (const t of S.tasks) { if (!t.due || (!c.done && !openT(t)) || isHidden('task', t.id)) continue;
     if (whoOk(t) && storeOk(t.store)) out.push({ d: t.due, k: 'task', id: t.id, label: t.title, who: ownerOf(t), done: !openT(t) }); }
   for (const p of S.projects) { if (p.is_big || isHidden('project', p.id)) continue;
     const st = S.stages.filter(x => x.project_id === p.id);
-    if (p.due && (c.done || openP(p)) && whoOk(p) && storeOk(p.store)) out.push({ d: p.due, k: 'project', id: p.id, label: p.title + ' (deadline)', who: ownerOf(p), done: !openP(p) });
-    for (const g of st) if (g.due && (c.done || g.status !== 'Done') && (c.who === 'all' || g.owner_id === (c.who === 'me' ? me : c.who) || whoOk(p)) && storeOk(p.store))
+    if (p.due && (c.done || openP(p)) && whoOk(p) && storesOk(p.stores)) out.push({ d: p.due, k: 'project', id: p.id, label: p.title + ' (deadline)', who: ownerOf(p), done: !openP(p) });
+    for (const g of st) if (g.due && (c.done || g.status !== 'Done') && (c.who === 'all' || g.owner_id === (c.who === 'me' ? me : c.who) || whoOk(p)) && storesOk(p.stores))
       out.push({ d: g.due, k: 'project', id: p.id, label: `${p.title}: ${g.name}`, who: pname(g.owner_id) || ownerOf(p), done: g.status === 'Done' }); }
   if (c.routines) for (const r of S.routines) { if (!r.active || r.kind !== 'checkoff') continue; const n = routineState(r).next;
     if (n && whoOk(r) && storeOk(r.store)) out.push({ d: n, k: 'routine', id: r.id, label: r.name, who: ownerOf(r), done: false }); }
@@ -395,6 +396,13 @@ function calChip(it, t) {
   const showWho = calPrefs().who !== 'me' && it.who;
   return `<button type="button" class="cchip ${it.k}${it.done ? ' done' : ''}${late ? ' late' : ''}" ${attr} title="${esc(it.label)}${it.who ? ' · ' + esc(it.who) : ''}">${esc(it.label)}${showWho ? `<span class="cwho">${esc(it.who)}</span>` : ''}</button>`;
 }
+/* in-page menus instead of native selects (Hudi, Dec 14: the Whose list wouldn't open in her Chrome) */
+function calPick(key, label, opts) {
+  const cur = calPrefs()[key] ?? '', curLabel = (opts.find(([v]) => v === cur) || opts[0])[1];
+  return `<div class="cal-sel"><span>${esc(label)}</span><div class="dd"><button type="button" class="dd-btn" data-dd="${key}" aria-haspopup="listbox" aria-expanded="false">${esc(curLabel)}<span class="dd-caret">▾</span></button>
+    <div class="dd-menu" role="listbox" hidden>${opts.map(([v, l]) => `<button type="button" role="option" class="${v === cur ? 'on' : ''}" aria-selected="${v === cur}" data-dd-pick="${key}" data-val="${esc(v)}">${esc(l)}</button>`).join('')}</div></div></div>`;
+}
+function closeDDs(except) { document.querySelectorAll('.dd-menu:not([hidden])').forEach(m => { if (m !== except) { m.hidden = true; m.previousElementSibling?.setAttribute('aria-expanded', 'false'); } }); }
 function viewCalendar() {
   const c = calPrefs(), t = today(), items = calItems();
   const first = c.month + '-01', start = addDays(first, -((parseDay(first).getDay() + 6) % 7));
@@ -409,8 +417,8 @@ function viewCalendar() {
   return `<div class="toolbar cal-bar">
     <div class="seg"><button type="button" data-cal-nav="-1" aria-label="Previous month">‹</button><button type="button" data-cal-nav="0">Today</button><button type="button" data-cal-nav="1" aria-label="Next month">›</button></div>
     <h2 class="cal-title">${esc(monthName)}</h2>
-    <label class="cal-sel"><span>Whose</span><select data-cal="who">${whoOpts.map(([v, l]) => `<option value="${esc(v)}"${c.who === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-    <label class="cal-sel"><span>Store</span><select data-cal="store"><option value="">All stores</option>${stores.map(s2 => `<option${c.store === s2 ? ' selected' : ''}>${esc(s2)}</option>`).join('')}</select></label>
+    ${calPick('who', 'Whose', whoOpts)}
+    ${calPick('store', 'Store', [['', 'All stores'], ...stores.map(s2 => [s2, s2])])}
     <label class="check"><input type="checkbox" data-cal="routines"${c.routines ? ' checked' : ''}> Routines</label>
     <label class="check"><input type="checkbox" data-cal="done"${c.done ? ' checked' : ''}> Finished</label>
   </div>
@@ -1075,6 +1083,9 @@ document.addEventListener('click', e => {
   const tg = e.target.closest('[data-toggle]'); if (tg) { e.stopPropagation(); const id = tg.dataset.toggle; S.openRows.has(id) ? S.openRows.delete(id) : S.openRows.add(id); render(); return; }
   const dn = e.target.closest('[data-done-task]'); if (dn) { e.stopPropagation(); e.preventDefault(); toggleDone(dn.dataset.doneTask); return; }
   const ws = e.target.closest('[data-wseg] button'); if (ws) { setWork(ws.closest('[data-wseg]').dataset.wseg, ws.dataset.val); return; }
+  const ddp = e.target.closest('[data-dd-pick]'); if (ddp) { calPrefs()[ddp.dataset.ddPick] = ddp.dataset.val; closeDDs(); render(); return; }
+  const ddb = e.target.closest('[data-dd]'); if (ddb) { const m = ddb.nextElementSibling; closeDDs(m); m.hidden = !m.hidden; ddb.setAttribute('aria-expanded', String(!m.hidden)); return; }
+  if (!e.target.closest('.dd-menu')) closeDDs();
   const cn = e.target.closest('[data-cal-nav]'); if (cn) { const c = calPrefs(), n = +cn.dataset.calNav; c.month = n ? addMonths(c.month + '-01', n).slice(0, 7) : today().slice(0, 7); render(); return; }
   const cd = e.target.closest('[data-cal-day]'); if (cd) { calDayModal(cd.dataset.calDay); return; }
   const t = e.target.closest('[data-view],[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');

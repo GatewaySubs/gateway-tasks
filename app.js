@@ -101,6 +101,7 @@ async function loadAll() {
   S.lists = {}; lists.forEach(l => (S.lists[l.kind] ||= []).push(l.value));
   const [hid, notes] = await Promise.all([q(sb.from('hidden_items').select('kind,item_id')), q(sb.from('notifications').select('*').is('read_at', null).order('created_at', { ascending: false }))]);
   S.hidden = new Set(hid.map(h => h.kind + ':' + h.item_id)); S.notes = notes;
+  S.mkt = await q(sb.from('marketing_items').select('*').order('starts_on')).catch(() => []);
   S.inbox = isAdmin() ? await q(sb.from('inbox').select('*').eq('status', 'new').order('created_at', { ascending: false })) : [];
 }
 async function refresh() { S.justDone?.clear(); S.jdGroup = {}; try { await loadAll(); if (S.view === 'project') await loadPD(); render(); } catch (e) { toast(e.message); } }
@@ -373,25 +374,48 @@ function viewWork() {
   ${routs.length && w.scope === 'mine' ? `<div class="card"><div class="card-head"><h2>Your routines due</h2><span class="chip">${routs.length}</span></div>${routs.map(routineRow).join('')}</div>` : ''}
   ${w.mode === 'board' ? workBoard(items) : w.mode === 'project' ? workByProject(items) : workList(items)}`;
 }
-/* ---------- calendar (Hudi, Dec 9): due dates on a month grid; yours by default, switch to anyone, a store, or everyone ---------- */
-function calPrefs() { return S.cal ||= { month: today().slice(0, 7), who: 'me', store: '', routines: false, done: false }; }
+/* ---------- calendar (Hudi, Dec 9): due dates on a month grid; yours by default, switch to anyone, a store, or everyone ----------
+   Marketing layer (Hudi, Dec 16): posts, stories, emails, events, spirit nights, promos and holidays on the same calendar.
+   Show = tasks + marketing / marketing only / tasks only; Type filters marketing; Month or Week. Anyone can add marketing;
+   the creator, owners or an admin edit. Marketing items follow Whose only when one person is picked (the plan is shared). */
+const MKT_KINDS = ['Post', 'Story', 'Email', 'Event', 'Spirit night', 'Promo', 'Holiday', 'Other'];
+const MKT_STATUSES = ['Idea', 'Drafting', 'Ready', 'Scheduled', 'Done', 'Canceled'];
+const MKT_CHANNELS = ['Instagram', 'Facebook', 'TikTok', 'Email', 'Website', 'In store'];
+const mktCls = k => 'k-' + String(k || 'Other').toLowerCase().replace(/\s+/g, '-');
+const mkt = id => (S.mkt || []).find(m => String(m.id) === String(id));
+const canEditMkt = m => isAdmin() || m.created_by === S.me.id || m.owner_id === S.me.id || (m.co_owner_ids || []).includes(S.me.id);
+const eventForms = () => list('Event form').map(v => { const i = v.indexOf('|'); return { label: v.slice(0, i), url: v.slice(i + 1) }; });
+function calPrefs() { return S.cal ||= { month: today().slice(0, 7), week: weekOf(today()), mode: 'month', show: 'all', mtype: '', who: 'me', store: '', routines: false, done: false }; }
 function calItems() {
   const c = calPrefs(), me = S.me.id, out = [];
   const whoOk = (x, extra = []) => c.who === 'all' ? true : (owns(x, c.who === 'me' ? me : c.who) || extra.includes(c.who === 'me' ? me : c.who));
   const storeOk = st => !c.store || st === c.store;
   const storesOk = st => !c.store || !st || String(st).replace(/[{}]/g, '').split(',').map(x => x.trim()).some(x => x === c.store || /^all( shops)?$/i.test(x));
-  for (const t of S.tasks) { if (!t.due || (!c.done && !openT(t)) || isHidden('task', t.id)) continue;
-    if (whoOk(t) && storeOk(t.store)) out.push({ d: t.due, k: 'task', id: t.id, label: t.title, who: ownerOf(t), done: !openT(t) }); }
-  for (const p of S.projects) { if (p.is_big || isHidden('project', p.id)) continue;
-    const st = S.stages.filter(x => x.project_id === p.id);
-    if (p.due && (c.done || openP(p)) && whoOk(p) && storesOk(p.stores)) out.push({ d: p.due, k: 'project', id: p.id, label: p.title + ' (deadline)', who: ownerOf(p), done: !openP(p) });
-    for (const g of st) if (g.due && (c.done || g.status !== 'Done') && (c.who === 'all' || g.owner_id === (c.who === 'me' ? me : c.who) || whoOk(p)) && storesOk(p.stores))
-      out.push({ d: g.due, k: 'project', id: p.id, label: `${p.title}: ${g.name}`, who: pname(g.owner_id) || ownerOf(p), done: g.status === 'Done' }); }
-  if (c.routines) for (const r of S.routines) { if (!r.active || r.kind !== 'checkoff') continue; const n = routineState(r).next;
-    if (n && whoOk(r) && storeOk(r.store)) out.push({ d: n, k: 'routine', id: r.id, label: r.name, who: ownerOf(r), done: false }); }
-  return out.sort((a, b) => a.d.localeCompare(b.d) || a.k.localeCompare(b.k) || a.label.localeCompare(b.label));
+  if (c.show !== 'mkt') {
+    for (const t of S.tasks) { if (!t.due || (!c.done && !openT(t)) || isHidden('task', t.id)) continue;
+      if (whoOk(t) && storeOk(t.store)) out.push({ d: t.due, k: 'task', id: t.id, label: t.title, who: ownerOf(t), done: !openT(t) }); }
+    for (const p of S.projects) { if (p.is_big || isHidden('project', p.id)) continue;
+      const st = S.stages.filter(x => x.project_id === p.id);
+      if (p.due && (c.done || openP(p)) && whoOk(p) && storesOk(p.stores)) out.push({ d: p.due, k: 'project', id: p.id, label: p.title + ' (deadline)', who: ownerOf(p), done: !openP(p) });
+      for (const g of st) if (g.due && (c.done || g.status !== 'Done') && (c.who === 'all' || g.owner_id === (c.who === 'me' ? me : c.who) || whoOk(p)) && storesOk(p.stores))
+        out.push({ d: g.due, k: 'project', id: p.id, label: `${p.title}: ${g.name}`, who: pname(g.owner_id) || ownerOf(p), done: g.status === 'Done' }); }
+    if (c.routines) for (const r of S.routines) { if (!r.active || r.kind !== 'checkoff') continue; const n = routineState(r).next;
+      if (n && whoOk(r) && storeOk(r.store)) out.push({ d: n, k: 'routine', id: r.id, label: r.name, who: ownerOf(r), done: false }); }
+  }
+  if (c.show !== 'tasks') for (const m of S.mkt || []) {
+    const fin = ['Done', 'Canceled'].includes(m.status);
+    if ((fin && !c.done && m.status === 'Canceled') || (c.mtype && m.kind !== c.mtype) || !storesOk(m.store)) continue;
+    if (!['me', 'all'].includes(c.who) && !owns(m, c.who)) continue;
+    const end = m.ends_on && m.ends_on > m.starts_on ? m.ends_on : m.starts_on;
+    for (let d = m.starts_on, n = 0; d <= end && n < 93; d = addDays(d, 1), n++)
+      out.push({ d, k: 'mkt', id: m.id, kind: m.kind, label: (m.at_time && d === m.starts_on ? m.at_time + ' ' : '') + m.title, who: ownerOf(m), done: fin, cont: d !== m.starts_on });
+  }
+  const rank = it => it.k === 'mkt' ? 0 : 1; // marketing first in each day
+  return out.sort((a, b) => a.d.localeCompare(b.d) || rank(a) - rank(b) || a.k.localeCompare(b.k) || a.label.localeCompare(b.label));
 }
 function calChip(it, t) {
+  if (it.k === 'mkt') { const m = mkt(it.id);
+    return `<button type="button" class="cchip mkt ${mktCls(it.kind)}${it.done ? ' done' : ''}${m?.status === 'Canceled' ? ' cancel' : ''}" data-open-mkt="${esc(it.id)}" title="${esc(it.kind)}: ${esc(it.label)}${m?.store ? ' · ' + esc(m.store) : ''} · ${esc(m?.status || '')}${it.who ? ' · ' + esc(it.who) : ''}">${it.cont ? '↳ ' : ''}${esc(it.label)}</button>`; }
   const late = !it.done && it.d < t, attr = it.k === 'task' ? `data-open-task="${esc(it.id)}"` : it.k === 'project' ? `data-open-project="${esc(it.id)}"` : `data-open-routine="${esc(it.id)}"`;
   const showWho = calPrefs().who !== 'me' && it.who;
   return `<button type="button" class="cchip ${it.k}${it.done ? ' done' : ''}${late ? ' late' : ''}" ${attr} title="${esc(it.label)}${it.who ? ' · ' + esc(it.who) : ''}">${esc(it.label)}${showWho ? `<span class="cwho">${esc(it.who)}</span>` : ''}</button>`;
@@ -404,35 +428,112 @@ function calPick(key, label, opts) {
 }
 function closeDDs(except) { document.querySelectorAll('.dd-menu:not([hidden])').forEach(m => { if (m !== except) { m.hidden = true; m.previousElementSibling?.setAttribute('aria-expanded', 'false'); } }); }
 function viewCalendar() {
-  const c = calPrefs(), t = today(), items = calItems();
-  const first = c.month + '-01', start = addDays(first, -((parseDay(first).getDay() + 6) % 7));
+  const c = calPrefs(), t = today(), items = calItems(), wk = c.mode === 'week';
   const byDay = {}; items.forEach(it => (byDay[it.d] ||= []).push(it));
-  const days = []; for (let d = start; days.length < 42; d = addDays(d, 1)) { days.push(d); if (days.length >= 35 && days.length % 7 === 0 && d.slice(0, 7) > c.month) break; }
-  const monthName = parseDay(first).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  const late = items.filter(it => !it.done && it.d < t && it.d < first);
+  let days = [], title, first;
+  if (wk) { for (let i = 0; i < 7; i++) days.push(addDays(c.week, i)); first = c.week;
+    const a = parseDay(days[0]), b = parseDay(days[6]);
+    title = `${a.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${b.toLocaleDateString('en-US', a.getMonth() === b.getMonth() ? { day: 'numeric' } : { month: 'short', day: 'numeric' })}, ${b.getFullYear()}`; }
+  else { first = c.month + '-01'; const start = addDays(first, -((parseDay(first).getDay() + 6) % 7));
+    for (let d = start; days.length < 42; d = addDays(d, 1)) { days.push(d); if (days.length >= 35 && days.length % 7 === 0 && d.slice(0, 7) > c.month) break; }
+    title = parseDay(first).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); }
+  const late = c.show === 'mkt' ? [] : items.filter(it => it.k !== 'mkt' && !it.done && it.d < t && it.d < first);
   const people = S.people.filter(p => p.active && p.id !== S.me.id);
   const whoOpts = [['me', 'Mine'], ['all', 'Everyone'], ...people.map(p => [p.id, p.name])];
   const stores = list('Store');
-  const inMonth = days.filter(d => d.slice(0, 7) === c.month && byDay[d]);
+  const shown = days.filter(d => (wk || d.slice(0, 7) === c.month) && (wk || byDay[d]));
+  const cap = wk ? 99 : 4, out = d => !wk && d.slice(0, 7) !== c.month;
+  const mktOn = c.show !== 'tasks';
   return `<div class="toolbar cal-bar">
-    <div class="seg"><button type="button" data-cal-nav="-1" aria-label="Previous month">‹</button><button type="button" data-cal-nav="0">Today</button><button type="button" data-cal-nav="1" aria-label="Next month">›</button></div>
-    <h2 class="cal-title">${esc(monthName)}</h2>
+    <div class="seg"><button type="button" data-cal-nav="-1" aria-label="Previous ${wk ? 'week' : 'month'}">‹</button><button type="button" data-cal-nav="0">Today</button><button type="button" data-cal-nav="1" aria-label="Next ${wk ? 'week' : 'month'}">›</button></div>
+    <h2 class="cal-title">${esc(title)}</h2>
+    <div class="seg"><button type="button" data-cal-mode="month" class="${wk ? '' : 'on'}">Month</button><button type="button" data-cal-mode="week" class="${wk ? 'on' : ''}">Week</button></div>
+    <button type="button" class="btn pri sm" data-act="new-mkt">+ Add marketing</button>
+  </div>
+  <div class="toolbar cal-bar">
+    ${calPick('show', 'Show', [['all', 'Tasks + marketing'], ['mkt', 'Marketing only'], ['tasks', 'Tasks only']])}
+    ${mktOn ? calPick('mtype', 'Type', [['', 'All types'], ...MKT_KINDS.map(k => [k, k])]) : ''}
     ${calPick('who', 'Whose', whoOpts)}
     ${calPick('store', 'Store', [['', 'All stores'], ...stores.map(s2 => [s2, s2])])}
-    <label class="check"><input type="checkbox" data-cal="routines"${c.routines ? ' checked' : ''}> Routines</label>
+    ${c.show !== 'mkt' ? `<label class="check"><input type="checkbox" data-cal="routines"${c.routines ? ' checked' : ''}> Routines</label>` : ''}
     <label class="check"><input type="checkbox" data-cal="done"${c.done ? ' checked' : ''}> Finished</label>
   </div>
-  <div class="cal-key"><span class="cchip task">Task</span><span class="cchip project">Project or stage</span>${c.routines ? '<span class="cchip routine">Routine</span>' : ''}<span class="cchip late">Overdue</span></div>
-  ${late.length ? `<div class="card cal-late"><div class="card-head"><h2>Overdue from earlier months</h2><span class="chip bad">${late.length}</span></div><div class="cal-list">${late.map(it => `<div class="cal-li"><span class="muted small">${fmtDay(it.d)}</span>${calChip(it, t)}</div>`).join('')}</div></div>` : ''}
-  <div class="cal-grid">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="cal-dow">${d}</div>`).join('')}
-    ${days.map(d => { const its = byDay[d] || [], out = d.slice(0, 7) !== c.month;
-      return `<div class="cal-day${out ? ' out' : ''}${d === t ? ' today' : ''}"><div class="cal-num">${parseDay(d).getDate()}</div>${its.slice(0, 4).map(it => calChip(it, t)).join('')}${its.length > 4 ? `<button type="button" class="cal-more" data-cal-day="${d}">+${its.length - 4} more</button>` : ''}</div>`; }).join('')}
+  <div class="cal-key">${c.show !== 'mkt' ? `<span class="cchip task">Task</span><span class="cchip project">Project or stage</span>${c.routines ? '<span class="cchip routine">Routine</span>' : ''}<span class="cchip late">Overdue</span>` : ''}
+    ${mktOn ? MKT_KINDS.filter(k => !c.mtype || k === c.mtype).map(k => `<span class="cchip mkt ${mktCls(k)}">${esc(k)}</span>`).join('') : ''}</div>
+  ${mktOn && c.who === 'me' ? '<p class="small muted cal-note">Marketing shows the whole team\'s plan. Pick a person under Whose to see only theirs.</p>' : ''}
+  ${late.length ? `<div class="card cal-late"><div class="card-head"><h2>Overdue from earlier ${wk ? 'weeks' : 'months'}</h2><span class="chip bad">${late.length}</span></div><div class="cal-list">${late.map(it => `<div class="cal-li"><span class="muted small">${fmtDay(it.d)}</span>${calChip(it, t)}</div>`).join('')}</div></div>` : ''}
+  <div class="cal-grid${wk ? ' week' : ''}">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d, i) => `<div class="cal-dow${wk && days[i] === t ? ' today' : ''}">${d}${wk ? ' ' + parseDay(days[i]).getDate() : ''}</div>`).join('')}
+    ${days.map(d => { const its = byDay[d] || [];
+      return `<div class="cal-day${out(d) ? ' out' : ''}${d === t ? ' today' : ''}" data-add-day="${d}">${wk ? '' : `<div class="cal-num">${parseDay(d).getDate()}</div>`}${its.slice(0, cap).map(it => calChip(it, t)).join('')}${its.length > cap ? `<button type="button" class="cal-more" data-cal-day="${d}">+${its.length - cap} more</button>` : ''}<button type="button" class="cal-add" data-add-mkt="${d}" aria-label="Add marketing on ${fmtDay(d)}">+</button></div>`; }).join('')}
   </div>
-  <div class="cal-agenda">${inMonth.length ? inMonth.map(d => `<div class="cal-aday${d === t ? ' today' : ''}"><div class="cal-ahead">${parseDay(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</div>${byDay[d].map(it => calChip(it, t)).join('')}</div>`).join('') : '<div class="empty">Nothing due this month.</div>'}</div>`;
+  <div class="cal-agenda">${shown.length ? shown.map(d => `<div class="cal-aday${d === t ? ' today' : ''}"><div class="cal-ahead">${parseDay(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}<button type="button" class="cal-add" data-add-mkt="${d}" aria-label="Add marketing on ${fmtDay(d)}">+</button></div>${(byDay[d] || []).map(it => calChip(it, t)).join('') || '<span class="tiny muted">Nothing yet</span>'}</div>`).join('') : `<div class="empty">Nothing ${wk ? 'this week' : 'this month'}.</div>`}</div>`;
 }
 function calDayModal(d) {
   const t = today(), its = calItems().filter(it => it.d === d);
   openModal(parseDay(d).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }), `<div class="cal-list">${its.map(it => calChip(it, t)).join('')}</div>`);
+}
+function calNav(n) {
+  const c = calPrefs();
+  if (c.mode === 'week') c.week = n ? addDays(c.week, 7 * n) : weekOf(today());
+  else c.month = n ? addMonths(c.month + '-01', n).slice(0, 7) : today().slice(0, 7);
+  // keep month and week in step so switching views lands near the same dates
+  if (c.mode === 'week') c.month = addDays(c.week, 3).slice(0, 7); else c.week = weekOf(c.month === today().slice(0, 7) ? today() : c.month + '-01');
+  render();
+}
+
+/* Marketing item form: add or edit. "Make a task" creates a normal task linked back with tasks.marketing_id. */
+async function openMkt(id, prefill = {}) {
+  const m = id ? mkt(id) : null; if (id && !m) return;
+  const v = m || { kind: 'Post', status: 'Idea', owner_id: S.me.id, starts_on: today(), channels: [], co_owner_ids: [], ...prefill };
+  const edit = !m || canEditMkt(m);
+  const tasks = m ? S.tasks.filter(t => String(t.marketing_id) === String(m.id)) : [];
+  const acts = m ? await q(sb.from('activity').select('*').eq('entity_type', 'marketing').eq('entity_id', String(m.id)).order('at', { ascending: false }).limit(20)).catch(() => []) : [];
+  const isEvent = ['Event', 'Spirit night'].includes(v.kind);
+  const projOpts = S.projects.filter(p => openP(p) || p.id === v.project_id).map(p => [p.id, `${p.id} ${p.title.slice(0, 50)}`]);
+  const html = `
+    ${!edit ? `<div class="notice info">Only ${esc(ownerOf(m) || 'the owner')}, whoever added it, or an admin can change this.</div>` : ''}
+    ${F.text('title', 'What is it', v.title, 'required autocomplete="off" placeholder="e.g. Lakewood Elementary spirit night"')}
+    <div class="fields three">${F.select('kind', 'Type', MKT_KINDS, v.kind, false)}${F.select('status', 'Status', MKT_STATUSES, v.status, false)}${F.people('owner_id', 'Owner', v.owner_id)}</div>
+    <div class="fields three">${F.date('starts_on', 'Date', v.starts_on)}${F.date('ends_on', 'Ends (multi-day, optional)', v.ends_on)}${F.text('at_time', 'Time (optional)', v.at_time, 'placeholder="e.g. 3-7 PM"')}</div>
+    <div class="fields two">${F.select('store', 'Store', list('Store'), v.store)}${F.select('project_id', 'Part of project (optional)', projOpts, v.project_id)}</div>
+    <div class="field"><label>Where it goes</label><div class="also">${MKT_CHANNELS.map(ch => `<label class="check"><input type="checkbox" name="channels" value="${esc(ch)}" ${(v.channels || []).includes(ch) ? 'checked' : ''}> ${esc(ch)}</label>`).join('')}</div></div>
+    ${F.also(v.co_owner_ids)}
+    ${F.area('notes', 'Caption / notes', v.notes)}
+    ${F.text('link', 'Link (Canva, Drive, post)', v.link, 'type="url" placeholder="https://"')}
+    ${v.link ? `<p class="small"><a href="${esc(v.link)}" target="_blank" rel="noopener">Open link ↗</a></p>` : ''}
+    <div class="section" data-mkt-forms ${isEvent ? '' : 'hidden'}><span class="eyebrow">Event forms</span>
+      ${eventForms().map(f => `<div class="cl"><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.label)} ↗</a><button type="button" class="btn sm ghost" data-copy="${esc(f.url)}">Copy link</button></div>`).join('') || '<div class="empty">No form links saved.</div>'}</div>
+    ${m ? `<div class="section"><span class="eyebrow">Tasks for this</span>
+      ${tasks.map(t => `<div class="cl${t.status === 'Done' ? ' done' : ''}"><a href="#" data-open-task="${esc(t.id)}">${esc(t.id)} ${esc(t.title)}</a><span class="tiny muted">${esc(ownerOf(t) || 'No owner')}${t.due ? ' · due ' + fmtDay(t.due) : ''} · ${esc(t.status)}</span></div>`).join('') || '<div class="empty">No tasks yet.</div>'}
+      <div class="btnrow"><button type="button" class="btn sm" data-mkt-task="${esc(m.id)}">Make a task</button></div></div>
+      <div class="section"><span class="eyebrow">History</span>${activityList(acts)}</div>
+      ${isAdmin() || m.created_by === S.me.id ? `<div class="btnrow"><button type="button" class="btn sm ghost danger" data-mkt-del="${esc(m.id)}">Delete</button></div>` : ''}` : ''}`;
+  openModal(m ? `<span class="chip mk ${mktCls(m.kind)}">${esc(m.kind)}</span> ${esc(m.title)}` : 'Add to the marketing calendar', html, edit ? async (fd, form) => {
+    const row = { title: fd.get('title').trim(), kind: fd.get('kind'), status: fd.get('status'), owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd),
+      starts_on: fd.get('starts_on'), ends_on: nz(fd.get('ends_on')), at_time: nz(fd.get('at_time')), store: nz(fd.get('store')), project_id: nz(fd.get('project_id')),
+      channels: fd.getAll('channels'), notes: nz(fd.get('notes')), link: nz(fd.get('link')) };
+    const again = msg => { toast(msg); $('button[type=submit]', form).disabled = false; return true; };
+    if (!row.title || !row.starts_on) return again('Add a title and a date');
+    if (row.ends_on && row.ends_on < row.starts_on) return again('The end date is before the start date');
+    if (row.ends_on === row.starts_on) row.ends_on = null;
+    if (m) await q(sb.from('marketing_items').update(row).eq('id', m.id));
+    else await q(sb.from('marketing_items').insert({ ...row, created_by: S.me.id }));
+    toast(m ? 'Saved' : 'Added to the calendar');
+  } : null, { submitLabel: m ? 'Save' : 'Add', onOpen: form => {
+    form.kind?.addEventListener('change', () => { $('[data-mkt-forms]', form).hidden = !['Event', 'Spirit night'].includes(form.kind.value); });
+  } });
+}
+function mktTask(id) {
+  const m = mkt(id); if (!m) return;
+  const lead = ['Event', 'Spirit night'].includes(m.kind) ? 3 : 2, due = addDays(m.starts_on, -lead);
+  const pj = m.project_id || (['Event', 'Spirit night'].includes(m.kind) ? 'T-031' : 'T-030');
+  quickAdd({ title: `${m.kind === 'Spirit night' ? 'Flyer + reminder' : m.kind === 'Email' ? 'Write email' : ['Post', 'Story'].includes(m.kind) ? 'Make post' : 'Prep'}: ${m.title}`,
+    owner_id: m.owner_id, co_owner_ids: m.co_owner_ids, store: m.store, due: due < today() ? today() : due, project_id: proj(pj) ? pj : null,
+    notes: m.notes || '', source: `Marketing calendar: ${m.kind} on ${fmtDay(m.starts_on)}`, _mkt: m.id });
+}
+async function delMkt(id) {
+  const m = mkt(id); if (!m || !confirm(`Delete "${m.title}" from the marketing calendar? Its tasks stay.`)) return;
+  try { await q(sb.from('marketing_items').delete().eq('id', id)); closeModal(); toast('Deleted'); refresh(); } catch (e) { toast(e.message); }
 }
 const segBtns2 = (key, opts) => `<div class="seg" data-wseg="${key}">${opts.map(([v, l]) => `<button type="button" data-val="${v}" class="${workPrefs()[key] === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
 async function moveStage(spec, stage) {
@@ -513,6 +614,7 @@ function quickAdd(prefill = {}) {
     const row = { title: fd.get('title').trim(), owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd), store: nz(fd.get('store')), due: nz(fd.get('due')), priority: fd.get('priority'),
       type: nz(fd.get('type')), project_id: nz(fd.get('project_id')), notes: nz(fd.get('notes')), source: nz(fd.get('source')),
       scope: ['All shops', null].includes(nz(fd.get('store'))) ? 'Company-wide' : 'Store' };
+    if (prefill._mkt) row.marketing_id = prefill._mkt;
     const [t] = await q(sb.from('tasks').insert(row).select());
     if (prefill._inbox) await q(sb.from('inbox').update({ status: 'accepted', result_id: t.id, decided_by: S.me.id, decided_at: new Date().toISOString() }).eq('id', prefill._inbox));
     toast(`Added ${t.id}`);
@@ -532,6 +634,7 @@ async function openTask(id) {
   const flag = taskFlag(t);
   openModal(`<span class="muted small">${esc(t.id)}</span> ${esc(t.title)}`, `
     <div class="meta" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${prio(t.priority)} ${statusChip(t.status)} ${flagChip(flag)}</div>
+    ${t.marketing_id && mkt(t.marketing_id) ? `<div class="notice info">For the marketing calendar: <a href="#" data-open-mkt="${esc(t.marketing_id)}">${esc(mkt(t.marketing_id).kind)} · ${esc(mkt(t.marketing_id).title)} (${fmtDay(mkt(t.marketing_id).starts_on)})</a></div>` : ''}
     ${t.project_id && proj(t.project_id) ? `<div class="notice info">Part of <a href="#" data-open-project="${esc(t.project_id)}">${esc(t.project_id)} ${esc(proj(t.project_id).title)}</a></div>` : ''}
     ${F.text('title', 'Task', t.title, 'required')}
     <div class="fields three">${F.people('owner_id', 'Owner', t.owner_id)}${F.select('status', 'Status', TASK_STATUSES, t.status, false)}${F.date('due', 'Due', t.due)}</div>
@@ -1086,7 +1189,13 @@ document.addEventListener('click', e => {
   const ddp = e.target.closest('[data-dd-pick]'); if (ddp) { calPrefs()[ddp.dataset.ddPick] = ddp.dataset.val; closeDDs(); render(); return; }
   const ddb = e.target.closest('[data-dd]'); if (ddb) { const m = ddb.nextElementSibling; closeDDs(m); m.hidden = !m.hidden; ddb.setAttribute('aria-expanded', String(!m.hidden)); return; }
   if (!e.target.closest('.dd-menu')) closeDDs();
-  const cn = e.target.closest('[data-cal-nav]'); if (cn) { const c = calPrefs(), n = +cn.dataset.calNav; c.month = n ? addMonths(c.month + '-01', n).slice(0, 7) : today().slice(0, 7); render(); return; }
+  const cn = e.target.closest('[data-cal-nav]'); if (cn) { calNav(+cn.dataset.calNav); return; }
+  const cm = e.target.closest('[data-cal-mode]'); if (cm) { calPrefs().mode = cm.dataset.calMode; render(); return; }
+  const om = e.target.closest('[data-open-mkt]'); if (om) { e.preventDefault(); openMkt(om.dataset.openMkt); return; }
+  const am = e.target.closest('[data-add-mkt]'); if (am) { openMkt(null, { starts_on: am.dataset.addMkt }); return; }
+  const mt = e.target.closest('[data-mkt-task]'); if (mt) { mktTask(mt.dataset.mktTask); return; }
+  const md = e.target.closest('[data-mkt-del]'); if (md) { delMkt(md.dataset.mktDel); return; }
+  const cp = e.target.closest('[data-copy]'); if (cp) { navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast('Link copied'), () => toast(cp.dataset.copy)); return; }
   const cd = e.target.closest('[data-cal-day]'); if (cd) { calDayModal(cd.dataset.calDay); return; }
   const t = e.target.closest('[data-view],[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');
   if (!t) return;
@@ -1099,7 +1208,7 @@ document.addEventListener('click', e => {
   if (t.dataset.inboxProject) return inboxDecide(t.dataset.inboxProject, 'project');
   if (t.dataset.inboxDismiss) return inboxDecide(t.dataset.inboxDismiss, 'dismiss');
   if (t.closest('[data-seg]')) { S.filters[t.closest('[data-seg]').dataset.seg] = t.dataset.val; render(); return; }
-  ({ 'new-project': () => newProject(), 'quick-add': () => quickAdd(), 'new-routine': () => newRoutine() })[t.dataset.act]?.();
+  ({ 'new-project': () => newProject(), 'quick-add': () => quickAdd(), 'new-routine': () => newRoutine(), 'new-mkt': () => openMkt(null) })[t.dataset.act]?.();
 });
 document.addEventListener('change', e => { const k = e.target.dataset?.cal; if (!k) return; const c = calPrefs(); c[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; render(); });
 document.addEventListener('input', e => { if (e.target.id === 'q') { S.filters.q = e.target.value; S._focusQ = true; render(); } });

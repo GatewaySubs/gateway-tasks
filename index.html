@@ -329,6 +329,16 @@ table.load td.n{text-align:right;font-variant-numeric:tabular-nums}
 .cal-aday{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px;display:flex;flex-direction:column;gap:5px}
 .cal-aday.today{border-color:var(--pri)} .cal-ahead{font-weight:600;font-size:.85rem}
 .cal-aday .cchip{white-space:normal;font-size:.85rem;padding:6px 8px}
+.cal-add{display:none;border:1px dashed var(--line);background:none;color:var(--muted);border-radius:6px;font-size:.8rem;line-height:1;padding:3px 0;cursor:pointer;margin-top:auto}
+.cal-day:hover .cal-add{display:block} .cal-add:hover{color:var(--pri);border-color:var(--pri)}
+.cal-ahead{display:flex;justify-content:space-between;align-items:center} .cal-ahead .cal-add{display:block;margin:0;width:30px;height:26px;font-size:1rem}
+.cal-grid.week .cal-day{min-height:260px} .cal-grid.week .cal-day.today{box-shadow:inset 0 3px 0 var(--pri)} .cal-dow.today{color:var(--pri)} .cal-grid.week .cchip{white-space:normal}
+.cal-note{margin:-4px 0 10px}
+/* Marketing items: filled chips, one color per type */
+.cchip.mkt{border-left-width:4px;border-left-color:var(--mk);background:color-mix(in srgb,var(--mk) 16%,var(--surface));font-weight:500}
+.chip.mk{background:color-mix(in srgb,var(--mk) 18%,var(--surface));color:var(--fg)}
+.k-post{--mk:#d6336c} .k-story{--mk:#ae3ec9} .k-email{--mk:#1c7ed6} .k-event{--mk:#2f9e44} .k-spirit-night{--mk:#0c8599} .k-promo{--mk:#e8590c} .k-holiday{--mk:#868e96} .k-other{--mk:#5c7cfa}
+.cchip.mkt.cancel{text-decoration:line-through;opacity:.45}
 @media (max-width:760px){.cal-grid{display:none}.cal-agenda{display:block}}
 </style>
 </head>
@@ -368,6 +378,6 @@ table.load td.n{text-align:right;font-variant-numeric:tabular-nums}
 </div>
 
 <div id="modalRoot"></div>
-<script src="app.js?v=20261214b"></script>
+<script src="app.js?v=20261216m"></script>
 </body>
 </html>

@@ -511,7 +511,7 @@ async function openMkt(id, prefill = {}) {
   openModal(m ? `<span class="chip mk ${mktCls(m.kind)}">${esc(m.kind)}</span> ${esc(m.title)}` : 'Add to the marketing calendar', html, edit ? async (fd, form) => {
     const row = { title: fd.get('title').trim(), kind: fd.get('kind'), status: fd.get('status'), owner_id: nz(fd.get('owner_id')), co_owner_ids: coOf(fd),
       starts_on: fd.get('starts_on'), ends_on: nz(fd.get('ends_on')), at_time: nz(fd.get('at_time')), store: nz(fd.get('store')), project_id: nz(fd.get('project_id')),
-      channels: fd.getAll('channels'), notes: nz(fd.get('notes')), link: nz(fd.get('link')) };
+      channels: fd.getAll('channels'), notes: nz(fd.get('notes')), link: nz(fd.get('link')), updated_via: 'app' };
     const again = msg => { toast(msg); $('button[type=submit]', form).disabled = false; return true; };
     if (!row.title || !row.starts_on) return again('Add a title and a date');
     if (row.ends_on && row.ends_on < row.starts_on) return again('The end date is before the start date');
@@ -529,7 +529,7 @@ function mktTask(id) {
   const pj = m.project_id || (['Event', 'Spirit night'].includes(m.kind) ? 'T-031' : 'T-030');
   quickAdd({ title: `${m.kind === 'Spirit night' ? 'Flyer + reminder' : m.kind === 'Email' ? 'Write email' : ['Post', 'Story'].includes(m.kind) ? 'Make post' : 'Prep'}: ${m.title}`,
     owner_id: m.owner_id, co_owner_ids: m.co_owner_ids, store: m.store, due: due < today() ? today() : due, project_id: proj(pj) ? pj : null,
-    notes: m.notes || '', source: `Marketing calendar: ${m.kind} on ${fmtDay(m.starts_on)}`, _mkt: m.id });
+    type: list('Micro type').includes('Marketing') ? 'Marketing' : null, notes: m.notes || '', source: `Marketing calendar: ${m.kind} on ${fmtDay(m.starts_on)}`, _mkt: m.id });
 }
 async function delMkt(id) {
   const m = mkt(id); if (!m || !confirm(`Delete "${m.title}" from the marketing calendar? Its tasks stay.`)) return;

@@ -113,11 +113,22 @@ async function refresh() { S.justDone?.clear(); S.jdGroup = {}; try { await load
 
 /* ---------- UI helpers ---------- */
 let toastT;
-function toast(msg) {
+// toast('Marked done', { label: 'Undo', fn }) shows a button and stays up a little longer.
+function toast(msg, action) {
   $('.toast')?.remove(); clearTimeout(toastT);
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.append(t);
-  toastT = setTimeout(() => t.remove(), 3200);
+  if (action) { const b = document.createElement('button'); b.type = 'button'; b.className = 'toast-act'; b.textContent = action.label;
+    b.onclick = () => { t.remove(); clearTimeout(toastT); action.fn(); }; t.append(b); }
+  toastT = setTimeout(() => t.remove(), action ? 6000 : 3200);
 }
+// Closing a form you've typed in asks first (audit Dec 21: X, Cancel, Escape and a click outside used to throw changes away).
+const formSnap = f => JSON.stringify([...new FormData(f)].filter(([, v]) => typeof v === 'string'));
+function tryClose() {
+  const f = $('#modalRoot form');
+  if (f && f._snap != null && formSnap(f) !== f._snap && !confirm('Throw away the changes you made?')) return;
+  closeModal();
+}
+const touchScreen = () => matchMedia('(pointer:coarse)').matches;
 function openModal(title, html, onSubmit, opts = {}) {
   const root = $('#modalRoot');
   root.innerHTML = `<div class="overlay"><form class="modal" novalidate>
@@ -126,8 +137,8 @@ function openModal(title, html, onSubmit, opts = {}) {
     ${onSubmit ? `<div class="btnrow"><button class="btn pri" type="submit">${opts.submitLabel || 'Save'}</button><button class="btn" type="button" data-close>Cancel</button></div>` : ''}
   </form></div>`;
   const form = $('form', root);
-  $$('[data-close]', root).forEach(b => b.onclick = closeModal);
-  $('.overlay', root).addEventListener('mousedown', e => { if (e.target.classList.contains('overlay')) closeModal(); });
+  $$('[data-close]', root).forEach(b => b.onclick = tryClose);
+  $('.overlay', root).addEventListener('mousedown', e => { if (e.target.classList.contains('overlay')) tryClose(); });
   form.onsubmit = async e => {
     e.preventDefault(); if (!onSubmit) return;
     if (!form.checkValidity()) { form.reportValidity(); return; }
@@ -137,11 +148,13 @@ function openModal(title, html, onSubmit, opts = {}) {
     catch (err) { toast(err.message); btn.disabled = false; }
   };
   opts.onOpen?.(form);
-  setTimeout(() => $('input:not([type=hidden]),textarea,select', form)?.focus(), 30);
+  if (onSubmit) form._snap = formSnap(form);
+  // On a phone the keyboard only pops up for quick add; other windows open to read first.
+  if (!touchScreen() || opts.focus) setTimeout(() => $('input:not([type=hidden]),textarea,select', form)?.focus(), 30);
   return form;
 }
 function closeModal() { const had = $('#modalRoot').innerHTML; $('#modalRoot').innerHTML = ''; if (had && S.view === 'project' && S.me) loadPD().then(render).catch(() => {}); }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.querySelector('.dd-menu:not([hidden])')) return closeDDs(); closeModal(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.querySelector('.dd-menu:not([hidden])')) return closeDDs(); tryClose(); } });
 
 const opt = (v, label, sel) => `<option value="${esc(v)}" ${String(v) === String(sel ?? '') ? 'selected' : ''}>${esc(label ?? v)}</option>`;
 const F = {
@@ -149,8 +162,11 @@ const F = {
   date: (name, label, val = '') => `<div class="field"><label>${label}</label><input type="date" name="${name}" value="${esc(val || '')}"></div>`,
   area: (name, label, val = '', attrs = '') => `<div class="field"><label>${label}</label><textarea name="${name}" ${attrs}>${esc(val)}</textarea></div>`,
   select: (name, label, options, val, blank = true) => `<div class="field"><label>${label}</label><select name="${name}">${blank ? opt('', '—', val) : ''}${options.map(o => Array.isArray(o) ? opt(o[0], o[1], val) : opt(o, o, val)).join('')}</select></div>`,
-  people: (name, label, val, loginOnly = false) => F.select(name, label, S.people.filter(p => p.active && (!loginOnly || p.can_login)).map(p => [p.id, p.name]), val),
-  also: (vals = []) => `<div class="field"><label>Also owned by</label><div class="also">${S.people.filter(p => p.active).map(p => `<label class="check"><input type="checkbox" name="co_owner_ids" value="${p.id}" ${(vals || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('')}</div></div>`,
+  // "Managers" and "Staff" are groups, not people (audit Dec 21): they get their own heading in every owner list.
+  people: (name, label, val, loginOnly = false) => { const act = S.people.filter(p => p.active && (!loginOnly || p.can_login)), ppl = act.filter(p => !p.is_group), grp = act.filter(p => p.is_group);
+    return `<div class="field"><label>${label}</label><select name="${name}">${opt('', '—', val)}${grp.length ? `<optgroup label="People">${ppl.map(p => opt(p.id, p.name, val)).join('')}</optgroup><optgroup label="Groups">${grp.map(p => opt(p.id, p.name + ' (group)', val)).join('')}</optgroup>` : ppl.map(p => opt(p.id, p.name, val)).join('')}</select></div>`; },
+  also: (vals = []) => { const box = p => `<label class="check"><input type="checkbox" name="co_owner_ids" value="${p.id}" ${(vals || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`, act = S.people.filter(p => p.active), grp = act.filter(p => p.is_group);
+    return `<div class="field"><label>Also owned by</label><div class="also">${act.filter(p => !p.is_group).map(box).join('')}</div>${grp.length ? `<div class="also"><span class="tiny muted">Groups:</span>${grp.map(box).join('')}</div>` : ''}</div>`; },
   // Store(s) on a project (Hudi, Dec 9): tick "All shops" or any of the stores. Saved as text like "4th St, Pasadena".
   stores: (val) => { const ALL = 'All shops', shops = list('Store').filter(x => x !== ALL && x !== 'Not specified');
     const cur = String(val || ALL).replace(/[{}]/g, '').split(',').map(x => x.trim()).filter(Boolean).map(x => /^all( shops)?$/i.test(x) ? ALL : x);
@@ -195,7 +211,7 @@ function routineRow(r) {
     <div class="title">${esc(r.name)}</div>
     <div class="meta"><span>${esc(r.area)}</span><span>${esc(r.cadence)}</span><span>${esc(ownerOf(r) || 'No owner')}</span>
       ${r.kind === 'checkoff' ? flagChip(st.status === 'On track' ? '' : st.status) : '<span class="chip">Responsibility</span>'}
-      ${st.last ? `<span>Last ${fmtDay(st.last)}</span>` : ''}${st.next ? `<span>Next ${fmtDay(st.next)}</span>` : ''}</div></div>
+      ${st.last ? `<span>Last ${fmtDay(st.last)}</span>` : ''}${st.next ? `<span>${st.next < today() ? 'Was due' : 'Next'} ${fmtDay(st.next)}</span>` : ''}</div></div>
     ${r.kind === 'checkoff' && (isAdmin() || owns(r, S.me.id)) ? `<button class="btn sm" data-routine-done="${r.id}">Done</button>` : ''}</div>`;
 }
 const doneBtn = t => { const d = t.status === 'Done';
@@ -206,8 +222,15 @@ async function toggleDone(id) {
   const upd = done ? { status: 'Done', updated_via: 'app' } : { status: 'In progress', updated_via: 'app' };
   (S.jdGroup ||= {})[id] ??= workGroup({ k: 'T', id, r: t });
   const prev = { status: t.status }; Object.assign(t, upd); (S.justDone ||= new Set()); done ? S.justDone.add(id) : S.justDone.delete(id); render();
-  try { await q(sb.from('tasks').update(upd).eq('id', id)); toast(done ? 'Marked done' : 'Reopened'); }
+  try { await q(sb.from('tasks').update(upd).eq('id', id));
+    toast(done ? 'Marked done' : 'Reopened', done ? { label: 'Undo', fn: () => undoDone(id, prev.status) } : null); }
   catch (e) { Object.assign(t, prev); render(); toast(e.message); }
+}
+async function undoDone(id, status) {
+  const t = S.tasks.find(x => x.id === id); if (!t) return;
+  const upd = { status, closed_on: null, updated_via: 'app' };
+  try { await q(sb.from('tasks').update(upd).eq('id', id)); Object.assign(t, upd); S.justDone?.delete(id); render(); if (S.view === 'project') loadPD().then(render).catch(() => {}); toast('Undone'); }
+  catch (e) { toast(e.message); }
 }
 // Waiting on (who): picking a person while the status is unchanged moves it to Waiting on; any other status clears it.
 function waitingUpd(fd, row) {
@@ -223,7 +246,7 @@ const VIEWS = {
   work: { label: 'Work', icon: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>' },
   calendar: { label: 'Calendar', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>' },
   stores: { label: 'Store calendar', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 15l2 2 4-4"/>', show: () => hasStoreCal() },
-  routines: { label: 'Routines', icon: '<path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/>' },
+  routines: { label: 'Routines', show: () => isAdmin() || !myShops().length || S.routines.some(r => r.active && owns(r, S.me.id)), icon: '<path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/>' },
   review: { label: 'Review', icon: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>', admin: true },
   inbox: { label: 'Inbox', icon: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>', admin: true },
 };
@@ -563,35 +586,40 @@ function viewRoutines() {
   const groups = {}; rows.forEach(r => (groups[`${r.area} · ${r.cadence}`] ||= []).push(r));
   return `<div class="toolbar">${segBtns('routines', [['mine', 'Mine'], ['due', 'Due / missed'], ['resp', 'Responsibilities'], ['all', 'All'], ['hidden', 'Hidden']])}${searchBox()}
     ${isAdmin() ? '<button class="btn" data-act="new-routine">Add routine</button>' : ''}</div>
+    ${hasStoreCal() ? '<p class="muted small" style="margin:0 0 10px">Routines are your own repeating jobs. Store cleaning, maintenance and employee duties live on the <a href="#" data-view="stores">Store calendar</a>.</p>' : ''}
     ${Object.keys(groups).length ? Object.entries(groups).map(([g, rs]) => `<div class="card"><div class="card-head"><h2>${esc(g)}</h2><span class="chip">${rs.length}</span></div>${rs.map(routineRow).join('')}</div>`).join('') : `<div class="card empty">${f === 'mine' ? 'No routines assigned to you yet. An admin assigns owners.' : 'Nothing here.'}</div>`}`;
 }
 
 function viewReview() {
   const t = today(), wk = addDays(t, -7);
   const P = S.projects, T = S.tasks;
-  const stat = (v, l, alert) => `<div class="stat ${alert && v ? 'alert' : ''}"><div class="v">${v}</div><div class="l">${l}</div></div>`;
+  // Every number opens the list behind it (audit Dec 21: "17 need triage" with no way to see which).
+  S.revLists = [];
+  const stat = (items, l, alert, row) => { const v = items.length, i = S.revLists.push({ l, items, row }) - 1;
+    return `<button type="button" class="stat ${alert && v ? 'alert' : ''}" data-rev="${i}"${v ? '' : ' disabled'}><div class="v">${v}</div><div class="l">${l}</div></button>`; };
   const rStates = S.routines.filter(r => r.active).map(r => ({ r, s: routineState(r) }));
   const flagged = P.filter(p => openP(p) && projectFlag(p) || projectFlag(p) === 'DONE: ADD DATE')
     .sort((a, b) => (a.priority || 'P9').localeCompare(b.priority || 'P9') || a.id.localeCompare(b.id));
   const microOpen = T.filter(openT).sort((a, b) => (weekOf(b.added)).localeCompare(weekOf(a.added)) || a.id.localeCompare(b.id));
   const owners = S.people.filter(p => p.active);
+  const pr = projectRow, tr = taskRow, rr = routineRow, rs = f => rStates.filter(f).map(x => x.r);
   return `
-  <div class="card"><div class="card-head"><h2>Projects (macro)</h2></div><div class="stats">
-    ${stat(P.filter(openP).length, 'Open')}${stat(P.filter(p => openP(p) && projectFlag(p) === 'TRIAGE').length, 'Need triage', 1)}
-    ${stat(P.filter(p => openP(p) && p.due && p.due < t).length, 'Overdue', 1)}${stat(P.filter(p => p.status === 'Waiting on').length, 'Waiting on someone', 1)}
-    ${stat(P.filter(p => p.status === 'Waiting on' && waitingOf(p) === 'Grant').length, 'Waiting on Grant')}${stat(P.filter(p => p.approval_status === 'pending').length, 'Awaiting approval')}
-    ${stat(P.filter(p => projectFlag(p) === 'DUE MOVED').length, 'Due dates moved')}${stat(P.filter(p => projectFlag(p) === 'DONE: ADD DATE').length, 'Done, no date', 1)}
-    ${stat(P.filter(p => p.status === 'Done' && p.closed_on && p.closed_on >= wk).length, 'Done last 7 days')}</div></div>
+  <div class="card"><div class="card-head"><h2>Projects (macro)</h2><span class="muted small">Tap a number to see the list</span></div><div class="stats">
+    ${stat(P.filter(openP), 'Open', 0, pr)}${stat(P.filter(p => openP(p) && projectFlag(p) === 'TRIAGE'), 'Need triage', 1, pr)}
+    ${stat(P.filter(p => openP(p) && p.due && p.due < t), 'Overdue', 1, pr)}${stat(P.filter(p => p.status === 'Waiting on'), 'Waiting on someone', 1, pr)}
+    ${stat(P.filter(p => p.status === 'Waiting on' && waitingOf(p) === 'Grant'), 'Waiting on Grant', 0, pr)}${stat(P.filter(p => p.approval_status === 'pending'), 'Awaiting approval', 0, pr)}
+    ${stat(P.filter(p => projectFlag(p) === 'DUE MOVED'), 'Due dates moved', 0, pr)}${stat(P.filter(p => projectFlag(p) === 'DONE: ADD DATE'), 'Done, no date', 1, pr)}
+    ${stat(P.filter(p => p.status === 'Done' && p.closed_on && p.closed_on >= wk), 'Done last 7 days', 0, pr)}</div></div>
   <div class="card"><div class="card-head"><h2>Tasks (micro) and routines</h2></div><div class="stats">
-    ${stat(T.filter(openT).length, 'Tasks open')}${stat(T.filter(x => openT(x) && x.due && x.due < t).length, 'Tasks overdue', 1)}
-    ${stat(T.filter(x => x.status === 'Waiting on').length, 'Tasks waiting', 1)}${stat(T.filter(x => openT(x) && !x.owner_id && !x.owner_label).length, 'Tasks need owner', 1)}
-    ${stat(T.filter(x => x.status === 'Done' && x.closed_on && x.closed_on >= wk).length, 'Tasks done last 7 days')}
-    ${stat(rStates.filter(x => x.s.status.startsWith('MISSED')).length, 'Routines missed', 1)}${stat(rStates.filter(x => x.s.status.startsWith('CONFIRM')).length, 'Routines to confirm')}
-    ${stat(S.routines.filter(r => r.active && !r.owner_id && !r.owner_label).length, 'Routines, no owner')}</div></div>
+    ${stat(T.filter(openT), 'Tasks open', 0, tr)}${stat(T.filter(x => openT(x) && x.due && x.due < t), 'Tasks overdue', 1, tr)}
+    ${stat(T.filter(x => x.status === 'Waiting on'), 'Tasks waiting', 1, tr)}${stat(T.filter(x => openT(x) && !x.owner_id && !x.owner_label), 'Tasks need owner', 1, tr)}
+    ${stat(T.filter(x => x.status === 'Done' && x.closed_on && x.closed_on >= wk), 'Tasks done last 7 days', 0, tr)}
+    ${stat(rs(x => x.s.status.startsWith('MISSED')), 'Routines missed', 1, rr)}${stat(rs(x => x.s.status.startsWith('CONFIRM')), 'Routines to confirm', 0, rr)}
+    ${stat(S.routines.filter(r => r.active && !r.owner_id && !r.owner_label), 'Routines, no owner', 0, rr)}</div></div>
   <div class="card"><div class="card-head"><h2>Load by owner</h2><span class="muted small">Max 3 P1 each</span></div>
     <table class="load"><thead><tr><th>Owner</th><th class="n">Projects</th><th class="n">P1</th><th class="n">Overdue</th><th class="n">Waiting</th><th class="n">Tasks</th><th>Check</th></tr></thead><tbody>
     ${owners.map(o => { const mine = P.filter(p => owns(p, o.id) && openP(p)); const p1 = mine.filter(p => p.priority === 'P1').length;
-      return `<tr><td>${esc(o.name)}</td><td class="n">${mine.length}</td><td class="n">${p1}</td><td class="n">${mine.filter(p => p.due && p.due < t).length}</td><td class="n">${P.filter(p => owns(p, o.id) && p.status === 'Waiting on').length}</td><td class="n">${T.filter(x => x.owner_id === o.id && openT(x)).length}</td><td>${p1 > 3 ? '<span class="chip bad">Over limit</span>' : '<span class="chip ok">OK</span>'}</td></tr>`; }).join('')}
+      return `<tr><td>${esc(o.name)}${o.is_group ? ' <span class="tiny muted">group</span>' : ''}</td><td class="n">${mine.length}</td><td class="n">${p1}</td><td class="n">${mine.filter(p => p.due && p.due < t).length}</td><td class="n">${P.filter(p => owns(p, o.id) && p.status === 'Waiting on').length}</td><td class="n">${T.filter(x => x.owner_id === o.id && openT(x)).length}</td><td>${p1 > 3 ? '<span class="chip bad">Over limit</span>' : '<span class="chip ok">OK</span>'}</td></tr>`; }).join('')}
     </tbody></table></div>
   <div class="grid2">
     <div class="card"><div class="card-head"><h2>Needs attention</h2><span class="chip">${flagged.length}</span></div>
@@ -613,7 +641,7 @@ function ownerByName(n) { if (!n) return null; const l = n.toLowerCase(); return
 function quickAdd(prefill = {}) {
   openModal('Add task', `
     ${F.text('title', 'What needs to get done', prefill.title || '', 'required autocomplete="off"')}
-    <div class="fields three">${F.people('owner_id', 'Owner', prefill.owner_id ?? null)}${F.select('store', 'Store', list('Store'), prefill.store)}${F.date('due', 'Due', prefill.due)}</div>
+    <div class="fields three">${F.people('owner_id', 'Owner', prefill.owner_id ?? (isAdmin() ? null : S.me.id))}${F.select('store', 'Store', list('Store'), prefill.store)}${F.date('due', 'Due', prefill.due)}</div>
     ${F.also(prefill.co_owner_ids)}
     <div class="fields three">${F.select('priority', 'Priority', list('Micro priority'), prefill.priority || 'Normal', false)}${F.select('type', 'Type', list('Micro type'), prefill.type)}
       ${F.select('project_id', 'Part of project', S.projects.filter(openP).map(p => [p.id, `${p.id} ${p.title.slice(0, 50)}`]), prefill.project_id)}</div>
@@ -625,7 +653,7 @@ function quickAdd(prefill = {}) {
     const [t] = await q(sb.from('tasks').insert(row).select());
     if (prefill._inbox) await q(sb.from('inbox').update({ status: 'accepted', result_id: t.id, decided_by: S.me.id, decided_at: new Date().toISOString() }).eq('id', prefill._inbox));
     toast(`Added ${t.id}`);
-  }, { submitLabel: 'Add task' });
+  }, { submitLabel: 'Add task', focus: true });
 }
 
 const projSteps = pid => S.stages.filter(s => s.project_id === pid).sort((a, b) => a.ord - b.ord);
@@ -649,11 +677,13 @@ async function openTask(id) {
     ${!t.owner_id && t.owner_label ? `<p class="small muted">Owner on the sheet: <b>${esc(t.owner_label)}</b>. Pick the owner (and anyone who shares it) above to replace it.</p>` : ''}
     <div class="fields three">${F.select('priority', 'Priority', list('Micro priority'), t.priority, false)}${F.select('store', 'Store', list('Store'), t.store)}${F.select('type', 'Type', list('Micro type'), t.type)}</div>
     <div class="fields two">${F.select('project_id', 'Part of project', S.projects.map(p => [p.id, `${p.id} ${p.title.slice(0, 60)}`]), t.project_id)}<div class="field" data-step-field><label>Step</label><select name="stage_id">${stepOpts(t.project_id, t.stage_id)}</select></div></div>
-    ${F.area('notes', 'Next step / notes', t.notes)}${F.text('blocked_by', 'Blocked by / needs', t.blocked_by)}
-    ${F.area('user_notes', 'Notes (add yours here)', t.user_notes)}<div class="fields two">${F.people('waiting_on_id', 'Waiting on (who)', t.waiting_on_id)}${F.select('progress', 'Progress', PROGRESS, t.progress)}</div>
-    ${!t.waiting_on_id && t.waiting_on_label ? `<p class="small muted">Waiting on, from the sheet: <b>${esc(t.waiting_on_label)}</b>.</p>` : ''}
-    ${isAdmin() ? F.date('closed_on', 'Closed on (admin confirms)', t.closed_on) : (t.closed_on ? `<p class="small muted">Closed on ${fmtDay(t.closed_on)}</p>` : '')}
+    ${F.area('notes', 'Next step / notes', t.notes)}${F.area('user_notes', 'Notes (add yours here)', t.user_notes)}
     ${F.text('change_note', 'Why are you changing this? (optional, goes in the history)', '')}
+    <details class="more"${t.blocked_by || t.waiting_on_id || t.waiting_on_label || t.progress || t.closed_on ? ' open' : ''}><summary>Blocked, waiting on, progress${isAdmin() ? ', closed date' : ''}</summary>
+    ${F.text('blocked_by', 'Blocked by / needs', t.blocked_by)}
+    <div class="fields two">${F.people('waiting_on_id', 'Waiting on (who)', t.waiting_on_id)}${F.select('progress', 'Progress', PROGRESS, t.progress)}</div>
+    ${!t.waiting_on_id && t.waiting_on_label ? `<p class="small muted">Waiting on, from the sheet: <b>${esc(t.waiting_on_label)}</b>.</p>` : ''}
+    ${isAdmin() ? F.date('closed_on', 'Closed on (admin confirms)', t.closed_on) : (t.closed_on ? `<p class="small muted">Closed on ${fmtDay(t.closed_on)}</p>` : '')}</details>
     ${checklistBlock(checklist, { task_id: id })}
     ${filesBlock(files, { task_id: id })}
     <div class="section"><span class="eyebrow">Source</span><div class="small">${esc(t.source || '—')}</div></div>
@@ -1206,8 +1236,10 @@ function viewStores() {
   const out = d => !wk && d.slice(0, 7) !== c.month, cap = wk ? 99 : 5;
   const shown = days.filter(d => (wk || d.slice(0, 7) === c.month) && (wk || byDay[d]));
   const seg = (k, opts) => `<div class="seg">${opts.map(([v, l]) => `<button type="button" data-dset="${k}" data-val="${esc(v)}" class="${c[k] === v ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>`;
-  const dayCell = d => { const its = byDay[d] || [];
-    return `<div class="cal-day${out(d) ? ' out' : ''}${d === t ? ' today' : ''}${closedDay(d) ? ' closed' : ''}" data-ddrop="${d}">${wk ? '' : `<div class="cal-num">${parseDay(d).getDate()}</div>`}${closedDay(d) ? '<span class="dclosed">Closed</span>' : ''}${its.slice(0, cap).map(dutyChip).join('')}${its.length > cap ? `<button type="button" class="cal-more" data-dday="${d}">+${its.length - cap} more</button>` : ''}</div>`; };
+  // Desktop month (audit Dec 21): weeks already behind us shrink and only show what is still undone.
+  const pastWk = d => !wk && d < weekOf(t);
+  const dayCell = d => { const its = (byDay[d] || []).filter(o => !pastWk(d) || !o.log);
+    return `<div class="cal-day${out(d) ? ' out' : ''}${d === t ? ' today' : ''}${closedDay(d) ? ' closed' : ''}${pastWk(d) ? ' past-wk' : ''}" data-ddrop="${d}">${wk ? '' : `<div class="cal-num">${parseDay(d).getDate()}</div>`}${closedDay(d) ? '<span class="dclosed">Closed</span>' : ''}${its.slice(0, cap).map(dutyChip).join('')}${its.length > cap ? `<button type="button" class="cal-more" data-dday="${d}">+${its.length - cap} more</button>` : ''}</div>`; };
   return `<div class="toolbar cal-bar">
     <div class="seg"><button type="button" data-dnav="-1" aria-label="Previous">‹</button><button type="button" data-dnav="0">Today</button><button type="button" data-dnav="1" aria-label="Next">›</button></div>
     <h2 class="cal-title">${esc(title)}</h2>
@@ -1218,10 +1250,10 @@ function viewStores() {
     ${seg('cat', [['all', 'Both'], ['Maintenance', 'Maintenance'], ['Employee', 'Employee']])}
     ${storeOpts.length > 1 ? seg('store', storeOpts) : `<span class="chip">${esc(stores[0] || 'No store assigned')}</span>`}
   </div>
-  <div class="cal-key"><span class="dchip maint key">Maintenance</span><span class="dchip emp key">Employee</span><span class="dchip late key">Overdue</span>${isAdmin() ? '<span class="small muted">To move a duty, drag it to another day (on a phone, tap it and pick Move this one).</span>' : ''}${allMode ? '<span class="small muted">2/6 = stores done. Pick a store to check items off.</span>' : ''}</div>
+  <div class="cal-key">${!wk && c.month === t.slice(0, 7) && weekOf(t) > first ? '<span class="tiny muted cal-pastnote">Past weeks only show what\'s still not done.</span>' : ''}<span class="dchip maint key">Maintenance</span><span class="dchip emp key">Employee</span><span class="dchip late key">Overdue</span>${isAdmin() ? '<span class="small muted">To move a duty, drag it to another day (on a phone, tap it and pick Move this one).</span>' : ''}${allMode ? '<span class="small muted">2/6 = stores done. Pick a store to check items off.</span>' : ''}</div>
   ${!stores.length ? '<div class="card empty">You aren\'t assigned to a store yet. Ask an admin.</div>' : ''}
   ${late.length ? `<div class="card cal-late"><div class="card-head"><h2>Overdue from earlier</h2><span class="chip bad">${late.length}</span></div><div class="cal-list">${late.map(o => `<div class="cal-li"><span class="muted small">${fmtDay(o.date)}</span>${dutyChip(o)}</div>`).join('')}</div></div>` : ''}
-  ${anyOcc.length ? `<div class="card"><div class="card-head"><h2>Any day ${anyOcc.some(o => o.any === 'week') ? (anyOcc.some(o => o.any === 'month') ? 'this week or month' : 'this week') : 'this month'}</h2><span class="chip">${anyOcc.length}</span></div><div class="dany">${anyOcc.map(o => `<div class="cal-li"><span class="muted small">by ${fmtDay(o.date)}</span>${dutyChip(o)}</div>`).join('')}</div></div>` : ''}
+  ${anyOcc.length ? `<div class="card cal-anycard"><div class="card-head"><h2>Any day ${anyOcc.some(o => o.any === 'week') ? (anyOcc.some(o => o.any === 'month') ? 'this week or month' : 'this week') : 'this month'}</h2><span class="chip">${anyOcc.length}</span></div><div class="dany">${anyOcc.map(o => `<div class="cal-li"><span class="muted small">by ${fmtDay(o.date)}</span>${dutyChip(o)}</div>`).join('')}</div></div>` : ''}
   <div class="cal-grid${wk ? ' week' : ''}">${WD.map((d, i) => `<div class="cal-dow${wk && days[i] === t ? ' today' : ''}">${d}${wk ? ' ' + parseDay(days[i]).getDate() : ''}</div>`).join('')}${days.map(dayCell).join('')}</div>
   ${wk ? `<div class="cal-agenda">${shown.map(d => `<div class="cal-aday${d === t ? ' today' : ''}"><div class="cal-ahead">${parseDay(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}${closedDay(d) ? ' · Closed' : ''}</div>${(byDay[d] || []).map(dutyChip).join('') || '<span class="tiny muted">Nothing</span>'}</div>`).join('')}</div>` : monthPhone(days, byDay, c, t)}`;
 }
@@ -1230,9 +1262,10 @@ function monthPhone(days, byDay, c, t) {
   const sel = c.sel && c.sel.slice(0, 7) === c.month ? c.sel : (t.slice(0, 7) === c.month ? t : c.month + '-01');
   const dot = o => `<i class="${o.late ? 'late' : o.log ? 'done' : o.d.category === 'Maintenance' ? 'maint' : 'emp'}"></i>`;
   const its = byDay[sel] || [];
-  return `<div class="mgrid">${WD.map(w => `<div class="mdow">${w[0]}</div>`).join('')}${days.map(d => { const o = byDay[d] || [];
-      return `<button type="button" class="mcell${d.slice(0, 7) !== c.month ? ' out' : ''}${d === t ? ' today' : ''}${d === sel ? ' sel' : ''}${closedDay(d) ? ' closed' : ''}" data-dpick="${d}" aria-label="${fmtDay(d)}: ${o.length} duties"><span class="mnum">${parseDay(d).getDate()}</span><span class="mdots">${o.slice(0, 4).map(dot).join('')}${o.length > 4 ? '<b>+</b>' : ''}</span></button>`; }).join('')}</div>
-    <div class="cal-aday mday"><div class="cal-ahead">${parseDay(sel).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}${closedDay(sel) ? ' · Closed' : ''}</div>${its.map(dutyChip).join('') || '<span class="tiny muted">Nothing due this day.</span>'}</div>`;
+  // On a phone the picked day's list comes first (CSS order), so today's duties are the first thing a manager sees.
+  return `<div class="cal-aday mday"><div class="cal-ahead">${sel === t ? 'Today, ' : ''}${parseDay(sel).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}${closedDay(sel) ? ' · Closed' : ''}${sel !== t && t.slice(0, 7) === c.month ? ' <button type="button" class="btn sm ghost" data-dpick="' + t + '">Back to today</button>' : ''}</div>${its.map(dutyChip).join('') || '<span class="tiny muted">Nothing due this day.</span>'}</div>
+    <div class="mgrid">${WD.map(w => `<div class="mdow">${w[0]}</div>`).join('')}${days.map(d => { const o = byDay[d] || [];
+      return `<button type="button" class="mcell${d.slice(0, 7) !== c.month ? ' out' : ''}${d === t ? ' today' : ''}${d === sel ? ' sel' : ''}${closedDay(d) ? ' closed' : ''}" data-dpick="${d}" aria-label="${fmtDay(d)}: ${o.length} duties"><span class="mnum">${parseDay(d).getDate()}</span><span class="mdots">${o.slice(0, 4).map(dot).join('')}${o.length > 4 ? '<b>+</b>' : ''}</span></button>`; }).join('')}</div>`;
 }
 // Work view card for store managers: today's duties plus anything overdue in the last 30 days.
 function storeTodayCard() {
@@ -1362,8 +1395,15 @@ document.addEventListener('drop', e => { const day = e.target.closest?.('[data-d
 document.addEventListener('dragend', () => $$('.cal-day.over').forEach(x => x.classList.remove('over')));
 
 /* ---------- routines ---------- */
-async function routineDone(id) {
-  try { await q(sb.from('routine_log').insert({ routine_id: Number(id), done_by: S.me.id })); toast('Logged'); refresh(); } catch (e) { toast(e.message); }
+// A missed routine asks which day it was really done, so a late check-off can go on the right date (audit Dec 21).
+async function routineDone(id, on) {
+  const r = S.routines.find(x => x.id === Number(id));
+  if (!on && r && routineState(r).status.startsWith('MISSED')) {
+    openModal(`${esc(r.name)}: when was it done?`, `${F.date('done_on', 'Done on', today())}<p class="tiny muted">It was due ${fmtDay(routineState(r).next)}. Pick the day it was actually done.</p>`,
+      async fd => { const d = fd.get('done_on') || today(); if (d > today()) { toast('Pick today or an earlier day.'); return true; } await q(sb.from('routine_log').insert({ routine_id: Number(id), done_by: S.me.id, done_on: d })); toast('Logged for ' + fmtDay(d)); }, { submitLabel: 'Log it' });
+    return;
+  }
+  try { await q(sb.from('routine_log').insert({ routine_id: Number(id), done_by: S.me.id, ...(on ? { done_on: on } : {}) })); toast('Logged'); refresh(); } catch (e) { toast(e.message); }
 }
 async function openRoutine(id) {
   const r = S.routines.find(x => x.id === Number(id)); if (!r) return;
@@ -1409,7 +1449,7 @@ function openSettings() {
     <div class="btnrow" style="margin-top:0"><button type="button" class="btn sm" data-theme-toggle>Light / dark</button><button type="button" class="btn sm" data-change-pass>Change password</button><button type="button" class="btn sm" data-signout>Sign out</button></div>
     ${isAdmin() ? `<div class="section"><span class="eyebrow">Team</span>
       <p class="tiny muted" style="margin:0 0 6px">People with "Can log in" and an email can create an account with that email. Everyone listed can own tasks.</p>
-      ${ppl.map(p => `<div class="cl"><span><b>${esc(p.name)}</b> ${p.title ? `<span class="tiny muted">${esc(p.title)}</span>` : ''}<br><span class="tiny muted">${esc(p.email || 'no email')} · ${p.role}${p.can_login ? ' · can log in' : ''}${p.active ? '' : ' · inactive'}</span></span><button type="button" class="btn sm" data-edit-person="${p.id}">Edit</button></div>`).join('')}
+      ${ppl.map(p => `<div class="cl"><span><b>${esc(p.name)}</b> ${p.title ? `<span class="tiny muted">${esc(p.title)}</span>` : ''}<br><span class="tiny muted">${p.is_group ? 'group · ' : ''}${esc(p.email || 'no email')} · ${p.role}${p.can_login ? ' · can log in' : ''}${p.stores?.length ? ' · ' + esc(p.stores.join(', ')) : ''}${p.slack_id ? ' · Slack ✓' : ''}${p.active ? '' : ' · inactive'}</span></span><button type="button" class="btn sm" data-edit-person="${p.id}">Edit</button></div>`).join('')}
       <button type="button" class="btn sm" data-edit-person="">Add person</button></div>` : ''}`, null, {
     onOpen: form => {
       $('[data-signout]', form).onclick = async () => { await sb.auth.signOut(); closeModal(); };
@@ -1426,10 +1466,14 @@ function editPerson(id) {
   openModal(id ? `Edit ${esc(p.name)}` : 'Add person', `
     <div class="fields two">${F.text('name', 'Name', p.name, 'required')}${F.text('title', 'Title', p.title)}</div>
     ${F.text('email', 'Email (for login)', p.email, 'type="email"')}
-    <div class="fields two">${F.select('role', 'Access', [['user', 'User: sees what is assigned to them'], ['admin', 'Admin: sees everything']], p.role, false)}${F.text('stores', 'Stores they cover (comma separated)', (p.stores || []).join(', '))}</div>
-    ${F.check('can_login', 'Can log in', p.can_login)}${F.check('active', 'Active', p.active)}`, async fd => {
+    <div class="fields two">${F.select('role', 'Access', [['user', 'User: sees what is assigned to them'], ['admin', 'Admin: sees everything']], p.role, false)}${F.text('slack_id', 'Slack member ID (for the 7 AM message)', p.slack_id || '', 'placeholder="U0…" autocomplete="off"')}</div>
+    <div class="field"><label>Stores they manage (their Store calendar)</label><div class="also">${[...shopList(), ...(p.stores || []).filter(s => !shopList().includes(s))].map(s => `<label class="check"><input type="checkbox" name="stores" value="${esc(s)}" ${(p.stores || []).includes(s) ? 'checked' : ''}> ${esc(s)}</label>`).join('')}</div></div>
+    <p class="tiny muted" style="margin:-4px 0 8px">Slack member ID: in Slack, open their profile, tap ⋮ (More), then Copy member ID.</p>
+    ${F.check('can_login', 'Can log in', p.can_login)}${F.check('active', 'Active', p.active)}${F.check('is_group', 'This is a group, not one person (like Managers or Staff)', p.is_group)}`, async fd => {
+    const sid = (fd.get('slack_id') || '').trim().toUpperCase();
+    if (sid && !/^[UW][A-Z0-9]{6,}$/.test(sid)) { toast('That Slack member ID doesn\'t look right. It starts with U, like U0B255P8F47.'); return true; }
     const row = { name: fd.get('name').trim(), title: nz(fd.get('title')), email: nz((fd.get('email') || '').trim().toLowerCase()), role: fd.get('role'),
-      stores: (fd.get('stores') || '').split(',').map(s => s.trim()).filter(Boolean), can_login: !!fd.get('can_login'), active: !!fd.get('active') };
+      stores: fd.getAll('stores'), slack_id: sid || null, is_group: !!fd.get('is_group'), can_login: !!fd.get('can_login'), active: !!fd.get('active') };
     if (id) await q(sb.from('people').update(row).eq('id', id)); else await q(sb.from('people').insert(row));
     toast('Saved');
   });
@@ -1465,6 +1509,7 @@ document.addEventListener('click', e => {
   const md = e.target.closest('[data-mkt-del]'); if (md) { delMkt(md.dataset.mktDel); return; }
   const cp = e.target.closest('[data-copy]'); if (cp) { navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast('Link copied'), () => toast(cp.dataset.copy)); return; }
   const cd = e.target.closest('[data-cal-day]'); if (cd) { calDayModal(cd.dataset.calDay); return; }
+  const rv = e.target.closest('[data-rev]'); if (rv) { const L = S.revLists?.[+rv.dataset.rev]; if (L) openModal(`${esc(L.l)} <span class="chip">${L.items.length}</span>`, `<div class="rev-list">${listOr(L.items, L.row, 'Nothing here.')}</div>`); return; }
   const t = e.target.closest('[data-view]:not(body),[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');
   if (!t) return;
   if (t.dataset.routineDone) { e.stopPropagation(); routineDone(t.dataset.routineDone); return; }
@@ -1518,6 +1563,8 @@ async function showApp_() {
   const me = await q(sb.from('people').select('*').eq('email', (user?.email || '').toLowerCase()).maybeSingle());
   if (!me || !me.can_login) { $('#appView').hidden = true; $('#authView').hidden = false; authMsg('You are signed in, but this email is not on the team list. Ask an admin.', 'err'); await sb.auth.signOut(); return; }
   S.me = me;
+  // Store managers open straight to their Store calendar (audit Dec 21).
+  if (me.role !== 'admin' && (me.stores || []).length) S.view = 'stores';
   $('#authView').hidden = true; $('#appView').hidden = false;
   await refresh();
   openFromHash();

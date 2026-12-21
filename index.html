@@ -339,7 +339,34 @@ table.load td.n{text-align:right;font-variant-numeric:tabular-nums}
 .chip.mk{background:color-mix(in srgb,var(--mk) 18%,var(--surface));color:var(--fg)}
 .k-post{--mk:#d6336c} .k-story{--mk:#ae3ec9} .k-email{--mk:#1c7ed6} .k-event{--mk:#2f9e44} .k-spirit-night{--mk:#0c8599} .k-promo{--mk:#e8590c} .k-holiday{--mk:#868e96} .k-other{--mk:#5c7cfa}
 .cchip.mkt.cancel{text-decoration:line-through;opacity:.45}
+.dchip{--dc:var(--info);display:flex;align-items:flex-start;gap:5px;width:100%;border-left:3px solid var(--dc);background:color-mix(in srgb,var(--dc) 12%,var(--surface));border-radius:0 6px 6px 0;padding:3px 5px;font-size:.75rem;line-height:1.3;min-width:0}
+.dchip.maint{--dc:#0e7c86} .dchip.emp{--dc:var(--violet)} .dchip.late{--dc:var(--bad);background:var(--bad-soft)}
+.dchip.done .dlabel{text-decoration:line-through;opacity:.55} .dchip.key{width:auto;padding:3px 8px}
+.dchip input[type=checkbox]{margin:1px 0 0;flex:none;width:15px;height:15px;min-height:0;padding:0;accent-color:var(--dc)}
+.dchip[draggable=true]{cursor:grab} .dchip.dragging{opacity:.4}
+.dlabel{border:0;background:none;color:var(--fg);font:inherit;text-align:left;padding:0;cursor:pointer;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis}
+.cal-grid:not(.week) .dlabel{white-space:nowrap}
+.dtime{font-weight:600;color:var(--muted)} .dmoved{color:var(--muted)}
+.dsop{display:inline-block;margin-left:4px;font-size:.62rem;font-weight:700;letter-spacing:.03em;color:var(--dc);border:1px solid currentColor;border-radius:4px;padding:0 3px;vertical-align:1px}
+.dcount{flex:none;font-size:.68rem;font-weight:700;color:var(--muted);background:var(--surface);border-radius:4px;padding:0 4px} .dcount.ok{color:var(--ok)}
+.cal-day.over{outline:2px dashed var(--pri);outline-offset:-3px}
+.dany{display:flex;flex-direction:column;gap:6px}
+.drow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)} .bad-t{color:var(--bad)}
+.cal-aday .dchip{font-size:.85rem;padding:6px 8px} .cal-aday .dchip input[type=checkbox]{width:18px;height:18px}
+.cal-day.closed{background:repeating-linear-gradient(135deg,var(--surface),var(--surface) 8px,var(--surface-2) 8px,var(--surface-2) 16px)}
+.dclosed{font-size:.68rem;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.mgrid,.mday{display:none}
+.mgrid{grid-template-columns:repeat(7,1fr);gap:2px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px;margin-bottom:10px}
+.mdow{text-align:center;font-size:.7rem;font-weight:700;color:var(--muted);padding:2px 0 4px}
+.mcell{border:0;background:none;color:var(--fg);font:inherit;border-radius:10px;padding:5px 0 4px;min-height:48px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer}
+.mcell.out{opacity:.35} .mcell.closed .mnum{text-decoration:line-through;color:var(--muted)}
+.mcell.sel{background:var(--surface-2)} .mcell.today .mnum{background:var(--pri);color:var(--pri-fg);border-radius:99px}
+.mnum{font-size:.85rem;font-weight:600;width:26px;height:26px;display:grid;place-items:center}
+.mdots{display:flex;gap:2px;flex-wrap:wrap;justify-content:center;max-width:30px}
+.mdots i{width:6px;height:6px;border-radius:99px;background:var(--violet)} .mdots i.maint{background:#0e7c86} .mdots i.late{background:var(--bad)} .mdots i.done{background:var(--muted);opacity:.5}
+.mdots b{font-size:.6rem;line-height:6px;color:var(--muted)}
 @media (max-width:760px){.cal-grid{display:none}.cal-agenda{display:block}}
+@media (max-width:760px){.mgrid{display:grid}.mday{display:flex}}
 </style>
 </head>
 <body>
@@ -378,6 +405,6 @@ table.load td.n{text-align:right;font-variant-numeric:tabular-nums}
 </div>
 
 <div id="modalRoot"></div>
-<script src="app.js?v=20261216s"></script>
+<script src="app.js?v=20261221c"></script>
 </body>
 </html>

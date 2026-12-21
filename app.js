@@ -102,6 +102,11 @@ async function loadAll() {
   const [hid, notes] = await Promise.all([q(sb.from('hidden_items').select('kind,item_id')), q(sb.from('notifications').select('*').is('read_at', null).order('created_at', { ascending: false }))]);
   S.hidden = new Set(hid.map(h => h.kind + ':' + h.item_id)); S.notes = notes;
   S.mkt = await q(sb.from('marketing_items').select('*').order('starts_on')).catch(() => []);
+  [S.duties, S.dlog, S.dmoves, S.dsops] = await Promise.all([
+    q(sb.from('store_duties').select('*').order('sort')).catch(() => []),
+    q(sb.from('store_duty_log').select('*').gte('due_on', addDays(today(), -150))).catch(() => []),
+    q(sb.from('store_duty_moves').select('*')).catch(() => []),
+    q(sb.rpc('duty_sops')).catch(() => [])]);
   S.inbox = isAdmin() ? await q(sb.from('inbox').select('*').eq('status', 'new').order('created_at', { ascending: false })) : [];
 }
 async function refresh() { S.justDone?.clear(); S.jdGroup = {}; try { await loadAll(); if (S.view === 'project') await loadPD(); render(); } catch (e) { toast(e.message); } }
@@ -217,25 +222,26 @@ const listOr = (items, fn, empty) => items.length ? items.map(fn).join('') : `<d
 const VIEWS = {
   work: { label: 'Work', icon: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>' },
   calendar: { label: 'Calendar', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>' },
+  stores: { label: 'Store calendar', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 15l2 2 4-4"/>', show: () => hasStoreCal() },
   routines: { label: 'Routines', icon: '<path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/>' },
   review: { label: 'Review', icon: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>', admin: true },
   inbox: { label: 'Inbox', icon: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>', admin: true },
 };
 function renderNav() {
-  const items = Object.entries(VIEWS).filter(([, v]) => !v.admin || isAdmin());
-  const badge = k => k === 'inbox' && S.inbox.length ? `<span class="badge">${S.inbox.length}</span>` : k === 'work' && (myApprovals().length + (S.notes?.length || 0)) ? `<span class="badge">${myApprovals().length + S.notes.length}</span>` : '';
+  const items = Object.entries(VIEWS).filter(([, v]) => (!v.admin || isAdmin()) && (!v.show || v.show()));
+  const badge = k => k === 'inbox' && S.inbox.length ? `<span class="badge">${S.inbox.length}</span>` : k === 'stores' && storeBadge() ? `<span class="badge">${storeBadge()}</span>` : k === 'work' && (myApprovals().length + (S.notes?.length || 0)) ? `<span class="badge">${myApprovals().length + S.notes.length}</span>` : '';
   const btn = ([k, v]) => `<button data-view="${k}" class="${S.view === k || (S.view === 'project' && k === (S.prevView || 'work')) ? 'on' : ''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${v.icon}</svg><span>${v.label}</span>${badge(k)}</button>`;
   $('#tabNav').innerHTML = items.map(btn).join('');
   $('#sideNav').innerHTML = `<div class="brandmark"><div class="logo">GW</div>Gateway Tasks</div>${items.map(btn).join('')}<div class="spacer"></div><div class="tiny muted" style="padding:0 10px">${esc(S.me.name)} · ${S.me.role}</div>`;
 }
 function render() {
   if (S.view === 'project' && !proj(S.pid)) S.view = S.prevView || 'work';
-  if (S.view !== 'project' && (!VIEWS[S.view] || (VIEWS[S.view].admin && !isAdmin()))) S.view = 'work';
+  if (S.view !== 'project' && (!VIEWS[S.view] || (VIEWS[S.view].admin && !isAdmin()) || (VIEWS[S.view].show && !VIEWS[S.view].show()))) S.view = 'work';
   document.body.dataset.view = S.view;
   renderNav();
   $('#viewTitle').textContent = S.view === 'project' ? 'Project' : VIEWS[S.view].label;
   const v = $('#view'); v.onclick = v.onchange = v.onkeydown = null;
-  v.innerHTML = ({ work: viewWork, calendar: viewCalendar, routines: viewRoutines, review: viewReview, inbox: viewInbox, project: viewProject })[S.view]();
+  v.innerHTML = ({ work: viewWork, calendar: viewCalendar, stores: viewStores, routines: viewRoutines, review: viewReview, inbox: viewInbox, project: viewProject })[S.view]();
   if (S.view === 'project') {
     wireProjectPage();
     if (S._refocus) { const sel = S._refocus.startsWith('task:') ? `[data-pg-addtask="${S._refocus.slice(5)}"]` : `[data-pg-cl-new='${S._refocus.replace(/'/g, "\\'")}']`; $(sel)?.focus(); S._refocus = null; }
@@ -371,6 +377,7 @@ function viewWork() {
   ${S.notes?.length ? `<div class="card"><div class="card-head"><h2>For you</h2><span class="chip vio">${S.notes.length}</span><button class="btn sm ghost" data-notes-read>Mark all read</button></div>
     ${S.notes.map(n => `<div class="wrow" data-note="${n.id}" data-proj="${esc(n.project_id || '')}" data-task="${esc(n.task_id || '')}"><span class="tag proj">${esc(n.task_id || n.project_id || '')}</span><div class="main"><div class="title">${n.kind === 'mention' ? esc(pname(n.from_id)) + ': ' : ''}${esc(n.body)}</div><div class="meta"><span>${esc(proj(n.project_id)?.title || '')}</span><span>${fmtTs(n.created_at)}</span></div></div></div>`).join('')}</div>` : ''}
   ${appr.length ? `<div class="card"><div class="card-head"><h2>Waiting on your approval</h2><span class="chip vio">${appr.length}</span></div>${appr.map(p => workRow({ k: 'P', id: p.id, r: p })).join('')}</div>` : ''}
+  ${storeTodayCard()}
   ${routs.length && w.scope === 'mine' ? `<div class="card"><div class="card-head"><h2>Your routines due</h2><span class="chip">${routs.length}</span></div>${routs.map(routineRow).join('')}</div>` : ''}
   ${w.mode === 'board' ? workBoard(items) : w.mode === 'project' ? workByProject(items) : workList(items)}`;
 }
@@ -1093,6 +1100,267 @@ function editStages(p, stages) {
   } });
 }
 
+/* ---------- Store calendar (Hudi, Dec 21): the Manager Handbook's repeating duties, split into Maintenance and Employee.
+   Each store checks off its own copy. Admins drag a duty to another day like Google Calendar (every time, or just this once). ---------- */
+const DUTY_CATS = ['Maintenance', 'Employee'];
+const DUTY_FREQS = [['weekly', 'Every week'], ['monthly', 'Every month'], ['quarterly', 'Every quarter'], ['twice a year', 'Twice a year'], ['yearly', 'Once a year']];
+const WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const shopList = () => list('Store').filter(x => x !== 'All shops' && x !== 'Not specified');
+const myShops = () => (S.me?.stores || []).filter(Boolean);
+const hasStoreCal = () => isAdmin() || myShops().length > 0;
+const duty = id => (S.duties || []).find(d => d.id === Number(id));
+const dutyShops = d => d.stores?.length ? d.stores : shopList();
+const lastDay = (y, m) => new Date(y, m, 0).getDate();
+const wdOf = s => (parseDay(s).getDay() + 6) % 7;
+const ord = n => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
+const andList = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
+// Gateway is closed Thanksgiving, Christmas Eve and Christmas Day. A duty that lands on one moves to the open day before (Hudi, Dec 21).
+const closedDay = s => { const m = +s.slice(5, 7), d = +s.slice(8); return (m === 12 && (d === 24 || d === 25)) || (m === 11 && d >= 22 && d <= 28 && wdOf(s) === 3); };
+const openBefore = s => { let x = s; while (closedDay(x)) x = addDays(x, -1); return x; };
+function dutyRepeat(d) {
+  const day = d.month_day == null ? 'any day' : d.month_day === 0 ? 'the last day' : 'the ' + ord(d.month_day);
+  if (d.freq === 'weekly') return d.weekdays?.length ? 'Every week on ' + andList([...d.weekdays].sort().map(i => WD[i])) : 'Any day each week (by Sunday)';
+  if (d.freq === 'monthly') return d.month_day == null ? 'Any day each month (by the last day)' : 'Every month on ' + day;
+  return `${d.month_day == null ? 'Any day' : 'On ' + day} of ${andList([...(d.months || [])].sort((a, b) => a - b).map(m => MON[m - 1]))}`;
+}
+function dutyPrefs() {
+  if (!S.dcal) { let saved = {}; try { saved = JSON.parse(localStorage.getItem('gw-dcal-' + S.me.id) || '{}'); } catch {}
+    S.dcal = { mode: 'week', cat: 'all', store: '', ...saved, week: weekOf(today()), month: today().slice(0, 7) }; }
+  const c = S.dcal, mine = myShops();
+  if (!isAdmin() && !mine.includes(c.store)) c.store = mine[0] || '';
+  if (isAdmin() && c.store && !shopList().includes(c.store)) c.store = '';
+  return c;
+}
+function setDuty(k, v) { const c = dutyPrefs(); c[k] = v; try { localStorage.setItem('gw-dcal-' + S.me.id, JSON.stringify({ mode: c.mode, cat: c.cat, store: c.store })); } catch {} render(); }
+// Every occurrence from a to b, before moves. any = 'week' | 'month': any day in that period, due on its last day.
+function dutyDates(d, a, b) {
+  const out = [];
+  if (d.freq === 'weekly') {
+    if (!d.weekdays?.length) { for (let w = weekOf(a); w <= b; w = addDays(w, 7)) out.push({ due: addDays(w, 6), any: 'week', from: w }); }
+    else for (let x = a; x <= b; x = addDays(x, 1)) if (d.weekdays.includes(wdOf(x))) out.push({ due: x });
+    return out;
+  }
+  const months = d.freq === 'monthly' ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : (d.months || []);
+  let y = +a.slice(0, 4), m = +a.slice(5, 7); const yb = +b.slice(0, 4), mb = +b.slice(5, 7);
+  while (y < yb || (y === yb && m <= mb)) {
+    if (months.includes(m)) { const L = lastDay(y, m), day = d.month_day == null || d.month_day === 0 ? L : Math.min(d.month_day, L);
+      out.push({ due: `${y}-${pad(m)}-${pad(day)}`, any: d.month_day == null ? 'month' : null, from: `${y}-${pad(m)}-01` }); }
+    if (++m > 12) { m = 1; y++; }
+  }
+  return out;
+}
+function dutyOccurrences(a, b, stores) {
+  const c = dutyPrefs(), out = [], t = today(), moves = S.dmoves || [], logs = S.dlog || [];
+  for (const d of S.duties || []) {
+    if (!d.active || (c.cat !== 'all' && d.category !== c.cat)) continue;
+    const shops = dutyShops(d).filter(s => stores.includes(s)); if (!shops.length) continue;
+    const start = (d.created_at || '').slice(0, 10); // nothing counts as missed before the duty existed
+    for (const o of dutyDates(d, addDays(a, -45), addDays(b, 45))) {
+      if (o.due < start) continue;
+      for (const st of shops) {
+        const mv = moves.find(m => m.duty_id === d.id && m.from_on === o.due && m.store === st) || moves.find(m => m.duty_id === d.id && m.from_on === o.due && !m.store);
+        if (mv && !mv.to_on) continue;
+        const date = mv ? mv.to_on : openBefore(o.due);
+        if (o.any ? (o.due < a || o.from > b) : (date < a || date > b)) continue;
+        const log = logs.find(l => l.duty_id === d.id && l.store === st && l.due_on === o.due);
+        out.push({ d, store: st, key: o.due, date, any: o.any, moved: !!mv || date !== o.due, log, late: !log && date < t });
+      }
+    }
+  }
+  return out.sort((x, y) => x.date.localeCompare(y.date) || x.d.category.localeCompare(y.d.category) || x.d.sort - y.d.sort);
+}
+// All-stores view: one chip per duty and day, with how many stores are done.
+function groupOcc(occ) {
+  const g = new Map();
+  for (const o of occ) { const k = o.d.id + '|' + o.key + '|' + o.date; const x = g.get(k) || { ...o, store: '', all: [] }; x.all.push(o); g.set(k, x); }
+  return [...g.values()].map(x => { const done = x.all.filter(o => o.log).length; return { ...x, n: x.all.length, nd: done, log: done === x.all.length ? x.all[0].log : null, late: x.all.some(o => o.late) }; });
+}
+const sopsOf = d => (S.dsops || []).filter(s => (d.sop_task_ids || []).includes(s.task_id));
+const sopIcon = d => sopsOf(d).length ? '<span class="dsop" title="Has an SOP">SOP</span>' : '';
+function dutyChip(o) {
+  const spec = `${o.d.id}|${o.key}|${o.store}`, cat = o.d.category === 'Maintenance' ? 'maint' : 'emp';
+  const cls = `dchip ${cat}${o.log ? ' done' : ''}${o.late ? ' late' : ''}`, drag = isAdmin() && !o.any ? ` draggable="true" data-drag="duty|${spec}"` : '';
+  const lab = `${o.d.at_time ? `<span class="dtime">${esc(o.d.at_time)}</span> ` : ''}${esc(o.d.title)}${o.moved ? ' <span class="dmoved" title="Moved just this once">↷</span>' : ''}`;
+  const box = o.store ? `<input type="checkbox" data-duty-check="${esc(spec)}"${o.log ? ' checked' : ''} aria-label="Done: ${esc(o.d.title)}">` : `<span class="dcount${o.nd === o.n ? ' ok' : ''}">${o.nd}/${o.n}</span>`;
+  return `<div class="${cls}"${drag}>${box}<button type="button" class="dlabel" data-open-duty="${esc(spec)}" title="${esc(o.d.title)} · ${esc(o.d.category)}">${lab}${sopIcon(o.d)}</button></div>`;
+}
+function dutyStores() { const c = dutyPrefs(); return c.store ? [c.store] : isAdmin() ? shopList() : myShops(); }
+function viewStores() {
+  const c = dutyPrefs(), t = today(), wk = c.mode === 'week', stores = dutyStores(), allMode = !c.store;
+  let days = [], title, first, lastD;
+  if (wk) { for (let i = 0; i < 7; i++) days.push(addDays(c.week, i)); first = c.week; lastD = days[6];
+    const a = parseDay(days[0]), b = parseDay(days[6]);
+    title = `${a.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${b.toLocaleDateString('en-US', a.getMonth() === b.getMonth() ? { day: 'numeric' } : { month: 'short', day: 'numeric' })}, ${b.getFullYear()}`; }
+  else { first = c.month + '-01'; lastD = `${c.month}-${pad(lastDay(+c.month.slice(0, 4), +c.month.slice(5, 7)))}`;
+    const start = addDays(first, -((parseDay(first).getDay() + 6) % 7));
+    for (let d = start; days.length < 42; d = addDays(d, 1)) { days.push(d); if (days.length >= 35 && days.length % 7 === 0 && d.slice(0, 7) > c.month) break; }
+    title = parseDay(first).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); }
+  let occ = dutyOccurrences(days[0], days.at(-1), stores);
+  if (allMode) occ = groupOcc(occ);
+  const anyOcc = occ.filter(o => o.any && (wk || o.date.slice(0, 7) === c.month)), timed = occ.filter(o => !o.any);
+  const byDay = {}; timed.forEach(o => (byDay[o.date] ||= []).push(o));
+  let late = dutyOccurrences(addDays(first, -60), addDays(first, -1), stores).filter(o => o.late);
+  if (allMode) late = groupOcc(late);
+  const storeOpts = isAdmin() ? [['', 'All stores'], ...shopList().map(s => [s, s])] : myShops().map(s => [s, s]);
+  const out = d => !wk && d.slice(0, 7) !== c.month, cap = wk ? 99 : 5;
+  const shown = days.filter(d => (wk || d.slice(0, 7) === c.month) && (wk || byDay[d]));
+  const seg = (k, opts) => `<div class="seg">${opts.map(([v, l]) => `<button type="button" data-dset="${k}" data-val="${esc(v)}" class="${c[k] === v ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>`;
+  const dayCell = d => { const its = byDay[d] || [];
+    return `<div class="cal-day${out(d) ? ' out' : ''}${d === t ? ' today' : ''}${closedDay(d) ? ' closed' : ''}" data-ddrop="${d}">${wk ? '' : `<div class="cal-num">${parseDay(d).getDate()}</div>`}${closedDay(d) ? '<span class="dclosed">Closed</span>' : ''}${its.slice(0, cap).map(dutyChip).join('')}${its.length > cap ? `<button type="button" class="cal-more" data-dday="${d}">+${its.length - cap} more</button>` : ''}</div>`; };
+  return `<div class="toolbar cal-bar">
+    <div class="seg"><button type="button" data-dnav="-1" aria-label="Previous">‹</button><button type="button" data-dnav="0">Today</button><button type="button" data-dnav="1" aria-label="Next">›</button></div>
+    <h2 class="cal-title">${esc(title)}</h2>
+    ${seg('mode', [['month', 'Month'], ['week', 'Week']])}
+    ${isAdmin() ? '<button type="button" class="btn pri sm" data-act="new-duty">+ Add duty</button>' : ''}
+  </div>
+  <div class="toolbar cal-bar">
+    ${seg('cat', [['all', 'Both'], ['Maintenance', 'Maintenance'], ['Employee', 'Employee']])}
+    ${storeOpts.length > 1 ? seg('store', storeOpts) : `<span class="chip">${esc(stores[0] || 'No store assigned')}</span>`}
+  </div>
+  <div class="cal-key"><span class="dchip maint key">Maintenance</span><span class="dchip emp key">Employee</span><span class="dchip late key">Overdue</span>${isAdmin() ? '<span class="small muted">To move a duty, drag it to another day (on a phone, tap it and pick Move this one).</span>' : ''}${allMode ? '<span class="small muted">2/6 = stores done. Pick a store to check items off.</span>' : ''}</div>
+  ${!stores.length ? '<div class="card empty">You aren\'t assigned to a store yet. Ask an admin.</div>' : ''}
+  ${late.length ? `<div class="card cal-late"><div class="card-head"><h2>Overdue from earlier</h2><span class="chip bad">${late.length}</span></div><div class="cal-list">${late.map(o => `<div class="cal-li"><span class="muted small">${fmtDay(o.date)}</span>${dutyChip(o)}</div>`).join('')}</div></div>` : ''}
+  ${anyOcc.length ? `<div class="card"><div class="card-head"><h2>Any day ${anyOcc.some(o => o.any === 'week') ? (anyOcc.some(o => o.any === 'month') ? 'this week or month' : 'this week') : 'this month'}</h2><span class="chip">${anyOcc.length}</span></div><div class="dany">${anyOcc.map(o => `<div class="cal-li"><span class="muted small">by ${fmtDay(o.date)}</span>${dutyChip(o)}</div>`).join('')}</div></div>` : ''}
+  <div class="cal-grid${wk ? ' week' : ''}">${WD.map((d, i) => `<div class="cal-dow${wk && days[i] === t ? ' today' : ''}">${d}${wk ? ' ' + parseDay(days[i]).getDate() : ''}</div>`).join('')}${days.map(dayCell).join('')}</div>
+  ${wk ? `<div class="cal-agenda">${shown.map(d => `<div class="cal-aday${d === t ? ' today' : ''}"><div class="cal-ahead">${parseDay(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}${closedDay(d) ? ' · Closed' : ''}</div>${(byDay[d] || []).map(dutyChip).join('') || '<span class="tiny muted">Nothing</span>'}</div>`).join('')}</div>` : monthPhone(days, byDay, c, t)}`;
+}
+// Phone month view (Hudi, Dec 21): a real month grid with colored dots; tap a day to see its duties underneath.
+function monthPhone(days, byDay, c, t) {
+  const sel = c.sel && c.sel.slice(0, 7) === c.month ? c.sel : (t.slice(0, 7) === c.month ? t : c.month + '-01');
+  const dot = o => `<i class="${o.late ? 'late' : o.log ? 'done' : o.d.category === 'Maintenance' ? 'maint' : 'emp'}"></i>`;
+  const its = byDay[sel] || [];
+  return `<div class="mgrid">${WD.map(w => `<div class="mdow">${w[0]}</div>`).join('')}${days.map(d => { const o = byDay[d] || [];
+      return `<button type="button" class="mcell${d.slice(0, 7) !== c.month ? ' out' : ''}${d === t ? ' today' : ''}${d === sel ? ' sel' : ''}${closedDay(d) ? ' closed' : ''}" data-dpick="${d}" aria-label="${fmtDay(d)}: ${o.length} duties"><span class="mnum">${parseDay(d).getDate()}</span><span class="mdots">${o.slice(0, 4).map(dot).join('')}${o.length > 4 ? '<b>+</b>' : ''}</span></button>`; }).join('')}</div>
+    <div class="cal-aday mday"><div class="cal-ahead">${parseDay(sel).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}${closedDay(sel) ? ' · Closed' : ''}</div>${its.map(dutyChip).join('') || '<span class="tiny muted">Nothing due this day.</span>'}</div>`;
+}
+// Work view card for store managers: today's duties plus anything overdue in the last 30 days.
+function storeTodayCard() {
+  if (isAdmin() || !myShops().length) return '';
+  const t = today(), c = dutyPrefs(), keep = c.cat; c.cat = 'all';
+  const occ = dutyOccurrences(addDays(t, -30), t, myShops()).filter(o => !o.log && (o.date === t || o.late || (o.any && o.date >= t)));
+  c.cat = keep;
+  if (!occ.length) return '';
+  return `<div class="card"><div class="card-head"><h2>Your store today</h2><span class="chip${occ.some(o => o.late) ? ' bad' : ''}">${occ.length}</span><button type="button" class="btn sm ghost" data-view="stores">Open calendar</button></div>
+    <div class="cal-list">${occ.map(o => `<div class="cal-li"><span class="muted small">${o.date === t ? 'Today' : o.any ? 'by ' + fmtDay(o.date) : fmtDay(o.date)}</span>${dutyChip(o)}</div>`).join('')}</div></div>`;
+}
+const storeBadge = () => { if (isAdmin() || !myShops().length) return 0; const t = today(), c = dutyPrefs(), keep = c.cat; c.cat = 'all';
+  const n = dutyOccurrences(addDays(t, -30), t, myShops()).filter(o => !o.log && (o.date === t || o.late)).length; c.cat = keep; return n; };
+function dutyNav(n) { const c = dutyPrefs();
+  if (n === 0) { c.week = weekOf(today()); c.month = today().slice(0, 7); }
+  else if (c.mode === 'week') { c.week = addDays(c.week, 7 * n); c.month = c.week.slice(0, 7); }
+  else { c.month = addMonths(c.month + '-01', n).slice(0, 7); c.week = weekOf(c.month + '-01'); }
+  render(); }
+const parseSpec = s => { const [id, key, store] = String(s).split('|'); return { d: duty(id), key, store: store || '' }; };
+async function toggleDuty(spec, on) {
+  const { d, key, store } = parseSpec(spec); if (!d || !store) return;
+  try {
+    if (on) { const row = await q(sb.from('store_duty_log').insert({ duty_id: d.id, store, due_on: key, done_by: S.me.id }).select().single()); S.dlog.push(row); toast('Done'); }
+    else { await q(sb.from('store_duty_log').delete().eq('duty_id', d.id).eq('store', store).eq('due_on', key)); S.dlog = S.dlog.filter(l => !(l.duty_id === d.id && l.store === store && l.due_on === key)); toast('Unchecked'); }
+  } catch (e) { toast(/row-level|policy/i.test(e.message) ? 'Only that store\'s manager or an admin can change this.' : e.message); }
+  render();
+}
+function openDuty(spec) {
+  const { d, key, store } = parseSpec(spec); if (!d) return; S.openDutySpec = spec;
+  const t = today(), stores = store ? [store] : dutyShops(d).filter(s => dutyStores().includes(s));
+  const mv = (S.dmoves || []).find(m => m.duty_id === d.id && m.from_on === key && (m.store === store || !m.store));
+  const date = mv?.to_on || openBefore(key), sops = sopsOf(d), shifted = !mv && date !== key;
+  const row = st => { const l = (S.dlog || []).find(x => x.duty_id === d.id && x.store === st && x.due_on === key);
+    return `<div class="drow"><label class="check"><input type="checkbox" data-duty-check="${esc(`${d.id}|${key}|${st}`)}"${l ? ' checked' : ''}${isAdmin() || myShops().includes(st) ? '' : ' disabled'}> ${esc(st)}</label>
+      <span class="small ${l ? 'muted' : date < t ? 'bad-t' : 'muted'}">${l ? `Done by ${esc(pname(l.done_by) || 'someone')} · ${fmtTs(l.done_at)}` : date < t ? 'Overdue' : 'Not done yet'}</span></div>`; };
+  openModal(esc(d.title), `<div class="meta-grid">
+      <div><span class="muted small">Calendar</span><div>${esc(d.category)}</div></div>
+      <div><span class="muted small">Due</span><div>${parseDay(date).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}${d.at_time ? ', ' + esc(d.at_time) : ''}${mv ? ' <span class="small muted">(moved from ' + fmtDay(key) + ')</span>' : shifted ? ' <span class="small muted">(moved up from ' + fmtDay(key) + ', stores closed)</span>' : ''}</div></div>
+      <div><span class="muted small">Repeats</span><div>${esc(dutyRepeat(d))}</div></div>
+      <div><span class="muted small">Stores</span><div>${esc(d.stores?.length ? d.stores.join(', ') : 'Every store')}</div></div></div>
+    ${d.details ? `<p>${esc(d.details)}</p>` : ''}
+    <h3 class="small muted">SOP</h3>${sops.length ? sops.map(s => `<a class="btn sm" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name || s.title)}</a>`).join(' ') : `<p class="small muted">${d.sop_task_ids?.length ? 'The SOP for this is still being written (' + esc(d.sop_task_ids.join(', ')) + ').' : 'No SOP linked yet.'}</p>`}
+    <h3 class="small muted">${stores.length > 1 ? 'Stores' : 'Check off'}</h3>${stores.map(row).join('')}
+    ${isAdmin() ? `<div class="btnrow"><button type="button" class="btn" data-duty-edit="${d.id}">Edit repeat</button>${d.freq !== 'weekly' || d.weekdays?.length ? `<button type="button" class="btn" data-duty-move="${esc(`${d.id}|${key}|${store}`)}">Move this one</button><button type="button" class="btn ghost" data-duty-skip="${esc(`${d.id}|${key}|${store}`)}">Skip this one</button>` : ''}${mv ? `<button type="button" class="btn ghost" data-duty-unmove="${esc(`${d.id}|${key}|${store}`)}">Put back on ${fmtDay(key)}</button>` : ''}</div>` : ''}`, null);
+}
+async function saveMove(d, key, store, to) {
+  const del = sb.from('store_duty_moves').delete().eq('duty_id', d.id).eq('from_on', key);
+  await q(store ? del.eq('store', store) : del.is('store', null));
+  if (to !== key) await q(sb.from('store_duty_moves').insert({ duty_id: d.id, store: store || null, from_on: key, to_on: to }));
+}
+// Drag (or "Move this one") opens this: just this one, or change the repeat, like Google Calendar.
+function moveDuty(spec, to) {
+  const { d, key, store } = parseSpec(spec); if (!d || !isAdmin()) return;
+  const pick = !to;
+  const series = d.freq === 'weekly' ? (to ? `Every week: move ${WD[wdOf(key)]} to ${WD[wdOf(to)]}` : 'Every week (move the weekday)') : (to ? `Every time: the ${ord(+to.slice(8))} of the month` : 'Every time (move the day of the month)');
+  openModal('Move duty', `<p><b>${esc(d.title)}</b>, due ${fmtDay(key)}${to ? ' → ' + parseDay(to).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : ''}</p>
+    ${pick ? F.date('to', 'Move to', key) : ''}
+    <div class="field"><label>Change</label>
+      <label class="check"><input type="radio" name="scope" value="once" checked> Just this one${store ? ' (' + esc(store) + ' only)' : ' (every store)'}</label>
+      <label class="check"><input type="radio" name="scope" value="series"> ${esc(series)}</label></div>`, async fd => {
+    const dest = to || fd.get('to'); if (!dest) throw new Error('Pick a day.');
+    if (fd.get('scope') === 'once') { await saveMove(d, key, store, dest); toast('Moved just this once'); return; }
+    if (d.freq === 'weekly') { const from = wdOf(key), nw = wdOf(dest); const wds = [...new Set((d.weekdays || []).map(w => w === from ? nw : w))].sort();
+      await q(sb.from('store_duties').update({ weekdays: wds }).eq('id', d.id)); }
+    else await q(sb.from('store_duties').update({ month_day: +dest.slice(8) }).eq('id', d.id));
+    toast('Repeat changed');
+  }, { submitLabel: 'Move' });
+}
+async function skipDuty(spec) {
+  const { d, key, store } = parseSpec(spec); if (!d || !confirm(`Skip "${d.title}" on ${fmtDay(key)}${store ? ' at ' + store : ' at every store'}?`)) return;
+  try { const del = sb.from('store_duty_moves').delete().eq('duty_id', d.id).eq('from_on', key); await q(store ? del.eq('store', store) : del.is('store', null));
+    await q(sb.from('store_duty_moves').insert({ duty_id: d.id, store: store || null, from_on: key, to_on: null })); closeModal(); toast('Skipped'); refresh(); } catch (e) { toast(e.message); }
+}
+async function unmoveDuty(spec) {
+  const { d, key, store } = parseSpec(spec); if (!d) return;
+  try { const mvs = (S.dmoves || []).filter(m => m.duty_id === d.id && m.from_on === key && (m.store === store || !m.store));
+    for (const m of mvs) await q(sb.from('store_duty_moves').delete().eq('id', m.id)); closeModal(); toast('Put back'); refresh(); } catch (e) { toast(e.message); }
+}
+function dutyForm(id) {
+  const d = duty(id) || { category: 'Maintenance', freq: 'weekly', weekdays: [], months: [], stores: [], sop_task_ids: [], month_day: 15, active: true };
+  const sopTasks = S.tasks.filter(t => /^(SOP|Forms)\b/i.test(t.title) || (d.sop_task_ids || []).includes(t.id));
+  const dayOpts = [['', 'Any day of the month'], ...Array.from({ length: 31 }, (_, i) => [String(i + 1), ord(i + 1)]), ['0', 'Last day']];
+  const cbs = (name, opts, cur) => `<div class="also">${opts.map(([v, l]) => `<label class="check"><input type="checkbox" name="${name}" value="${esc(v)}"${cur.map(String).includes(String(v)) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div>`;
+  openModal(id ? 'Edit duty' : 'Add duty', `${F.text('title', 'Duty', d.title || '', 'required')}
+    ${F.select('category', 'Calendar', DUTY_CATS, d.category, false)}
+    ${F.select('freq', 'Repeats', DUTY_FREQS, d.freq, false)}
+    <div class="field" data-for="weekly"><label>On (leave blank for any day that week)</label>${cbs('weekdays', WD.map((w, i) => [i, w]), d.weekdays || [])}</div>
+    <div class="field" data-for="month"><label>Day of the month</label><select name="month_day">${dayOpts.map(([v, l]) => opt(v, l, d.month_day == null ? '' : String(d.month_day))).join('')}</select></div>
+    <div class="field" data-for="months"><label>Months</label>${cbs('months', MON.map((m, i) => [i + 1, m]), d.months || [])}</div>
+    <div class="field"><label>Stores (leave blank for every store)</label>${cbs('stores', shopList().map(s => [s, s]), d.stores || [])}</div>
+    ${F.text('at_time', 'Time (optional, e.g. by 8 AM)', d.at_time || '')}
+    ${F.area('details', 'Details (optional)', d.details || '')}
+    <div class="field"><label>SOP</label>${sopTasks.length ? cbs('sop', sopTasks.map(t => [t.id, `${t.id} ${t.title.replace(/^SOP:\s*/i, '')}`]), d.sop_task_ids || []) : '<span class="small muted">No SOP tasks yet.</span>'}</div>
+    ${F.check('active', 'Active (on the calendar)', d.active !== false)}`, async fd => {
+    const freq = fd.get('freq'), md = fd.get('month_day'), months = fd.getAll('months').map(Number);
+    if (['quarterly', 'twice a year', 'yearly'].includes(freq) && !months.length) throw new Error('Pick the months.');
+    const row = { title: fd.get('title').trim(), category: fd.get('category'), freq, weekdays: freq === 'weekly' ? fd.getAll('weekdays').map(Number) : [],
+      month_day: freq === 'weekly' || md === '' ? null : Number(md), months: freq === 'weekly' || freq === 'monthly' ? [] : months,
+      stores: fd.getAll('stores'), at_time: nz(fd.get('at_time')), details: nz(fd.get('details')), sop_task_ids: fd.getAll('sop'), active: !!fd.get('active') };
+    if (id) await q(sb.from('store_duties').update(row).eq('id', id)); else await q(sb.from('store_duties').insert({ ...row, sort: 100 + (S.duties || []).length }));
+    toast(id ? 'Saved' : 'Added');
+  }, { onOpen: form => { const sync = () => { const f = form.freq.value;
+      $('[data-for=weekly]', form).hidden = f !== 'weekly'; $('[data-for=month]', form).hidden = f === 'weekly'; $('[data-for=months]', form).hidden = f === 'weekly' || f === 'monthly'; };
+    form.freq.onchange = sync; sync(); } });
+}
+function dutyDayModal(d) {
+  const c = dutyPrefs(); let occ = dutyOccurrences(d, d, dutyStores()).filter(o => !o.any); if (!c.store) occ = groupOcc(occ);
+  openModal(parseDay(d).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }), `<div class="cal-list">${occ.map(dutyChip).join('')}</div>`, null);
+}
+document.addEventListener('click', e => {
+  const ds = e.target.closest('[data-dset]'); if (ds) { const k = ds.dataset.dset; if (k === 'mode' || k === 'cat' || k === 'store') setDuty(k, ds.dataset.val); return; }
+  const dn = e.target.closest('[data-dnav]'); if (dn) { dutyNav(+dn.dataset.dnav); return; }
+  const dp = e.target.closest('[data-dpick]'); if (dp) { dutyPrefs().sel = dp.dataset.dpick; render(); return; }
+  const od = e.target.closest('[data-open-duty]'); if (od) { openDuty(od.dataset.openDuty); return; }
+  const dd = e.target.closest('[data-dday]'); if (dd) { dutyDayModal(dd.dataset.dday); return; }
+  const de = e.target.closest('[data-duty-edit]'); if (de) { closeModal(); dutyForm(de.dataset.dutyEdit); return; }
+  const dm = e.target.closest('[data-duty-move]'); if (dm) { closeModal(); moveDuty(dm.dataset.dutyMove); return; }
+  const dk = e.target.closest('[data-duty-skip]'); if (dk) { skipDuty(dk.dataset.dutySkip); return; }
+  const du = e.target.closest('[data-duty-unmove]'); if (du) { unmoveDuty(du.dataset.dutyUnmove); return; }
+  if (e.target.closest('[data-act="new-duty"]')) { dutyForm(null); }
+});
+document.addEventListener('change', e => { const cb = e.target.closest?.('[data-duty-check]'); if (cb) { const inModal = !!cb.closest('.modal'); toggleDuty(cb.dataset.dutyCheck, cb.checked).then(() => { if (inModal) openDuty(S.openDutySpec); }); } });
+document.addEventListener('dragover', e => { const day = e.target.closest?.('[data-ddrop]'); if (day && S.view === 'stores') { e.preventDefault(); $$('.cal-day.over').forEach(x => x !== day && x.classList.remove('over')); day.classList.add('over'); } });
+document.addEventListener('drop', e => { const day = e.target.closest?.('[data-ddrop]'); if (!day) return; e.preventDefault(); day.classList.remove('over');
+  const spec = e.dataTransfer.getData('text/plain'); if (!spec.startsWith('duty|')) return; const s = spec.slice(5);
+  if (s.split('|')[1] === day.dataset.ddrop) return; moveDuty(s, day.dataset.ddrop); });
+document.addEventListener('dragend', () => $$('.cal-day.over').forEach(x => x.classList.remove('over')));
+
 /* ---------- routines ---------- */
 async function routineDone(id) {
   try { await q(sb.from('routine_log').insert({ routine_id: Number(id), done_by: S.me.id })); toast('Logged'); refresh(); } catch (e) { toast(e.message); }
@@ -1197,7 +1465,7 @@ document.addEventListener('click', e => {
   const md = e.target.closest('[data-mkt-del]'); if (md) { delMkt(md.dataset.mktDel); return; }
   const cp = e.target.closest('[data-copy]'); if (cp) { navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast('Link copied'), () => toast(cp.dataset.copy)); return; }
   const cd = e.target.closest('[data-cal-day]'); if (cd) { calDayModal(cd.dataset.calDay); return; }
-  const t = e.target.closest('[data-view],[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');
+  const t = e.target.closest('[data-view]:not(body),[data-open-project],[data-open-task],[data-open-routine],[data-routine-done],[data-act],[data-seg] button,[data-inbox-task],[data-inbox-project],[data-inbox-dismiss]');
   if (!t) return;
   if (t.dataset.routineDone) { e.stopPropagation(); routineDone(t.dataset.routineDone); return; }
   if (t.dataset.view) { S.view = t.dataset.view; S.filters.q = ''; render(); window.scrollTo(0, 0); return; }

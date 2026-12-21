@@ -604,13 +604,13 @@ function viewReview() {
   const owners = S.people.filter(p => p.active);
   const pr = projectRow, tr = taskRow, rr = routineRow, rs = f => rStates.filter(f).map(x => x.r);
   return `
-  <div class="card"><div class="card-head"><h2>Projects (macro)</h2><span class="muted small">Tap a number to see the list</span></div><div class="stats">
+  <div class="card"><div class="card-head"><h2>Projects</h2><span class="muted small">Tap a number to see the list</span></div><div class="stats">
     ${stat(P.filter(openP), 'Open', 0, pr)}${stat(P.filter(p => openP(p) && projectFlag(p) === 'TRIAGE'), 'Need triage', 1, pr)}
     ${stat(P.filter(p => openP(p) && p.due && p.due < t), 'Overdue', 1, pr)}${stat(P.filter(p => p.status === 'Waiting on'), 'Waiting on someone', 1, pr)}
     ${stat(P.filter(p => p.status === 'Waiting on' && waitingOf(p) === 'Grant'), 'Waiting on Grant', 0, pr)}${stat(P.filter(p => p.approval_status === 'pending'), 'Awaiting approval', 0, pr)}
     ${stat(P.filter(p => projectFlag(p) === 'DUE MOVED'), 'Due dates moved', 0, pr)}${stat(P.filter(p => projectFlag(p) === 'DONE: ADD DATE'), 'Done, no date', 1, pr)}
     ${stat(P.filter(p => p.status === 'Done' && p.closed_on && p.closed_on >= wk), 'Done last 7 days', 0, pr)}</div></div>
-  <div class="card"><div class="card-head"><h2>Tasks (micro) and routines</h2></div><div class="stats">
+  <div class="card"><div class="card-head"><h2>Tasks and routines</h2></div><div class="stats">
     ${stat(T.filter(openT), 'Tasks open', 0, tr)}${stat(T.filter(x => openT(x) && x.due && x.due < t), 'Tasks overdue', 1, tr)}
     ${stat(T.filter(x => x.status === 'Waiting on'), 'Tasks waiting', 1, tr)}${stat(T.filter(x => openT(x) && !x.owner_id && !x.owner_label), 'Tasks need owner', 1, tr)}
     ${stat(T.filter(x => x.status === 'Done' && x.closed_on && x.closed_on >= wk), 'Tasks done last 7 days', 0, tr)}
@@ -1307,7 +1307,7 @@ function openDuty(spec) {
       <div><span class="muted small">Repeats</span><div>${esc(dutyRepeat(d))}</div></div>
       <div><span class="muted small">Stores</span><div>${esc(d.stores?.length ? d.stores.join(', ') : 'Every store')}</div></div></div>
     ${d.details ? `<p>${esc(d.details)}</p>` : ''}
-    <h3 class="small muted">SOP</h3>${sops.length ? sops.map(s => `<a class="btn sm" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name || s.title)}</a>`).join(' ') : `<p class="small muted">${d.sop_task_ids?.length ? 'The SOP for this is still being written (' + esc(d.sop_task_ids.join(', ')) + ').' : 'No SOP linked yet.'}</p>`}
+    <h3 class="small muted">SOP</h3>${sops.length ? sops.map(s => `<a class="btn sm" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name || s.title)}</a>`).join(' ') : `<p class="small muted">${d.sop_task_ids?.length ? 'The how-to for this is still being written. ' + d.sop_task_ids.map(id => S.tasks.some(t => t.id === id) ? `<a href="#" data-open-task="${esc(id)}">See where it stands</a>` : '').filter(Boolean).slice(0, 1).join('') : 'No how-to linked yet.'}</p>`}
     <h3 class="small muted">${stores.length > 1 ? 'Stores' : 'Check off'}</h3>${stores.map(row).join('')}
     ${isAdmin() ? `<div class="btnrow"><button type="button" class="btn" data-duty-edit="${d.id}">Edit repeat</button>${d.freq !== 'weekly' || d.weekdays?.length ? `<button type="button" class="btn" data-duty-move="${esc(`${d.id}|${key}|${store}`)}">Move this one</button><button type="button" class="btn ghost" data-duty-skip="${esc(`${d.id}|${key}|${store}`)}">Skip this one</button>` : ''}${mv ? `<button type="button" class="btn ghost" data-duty-unmove="${esc(`${d.id}|${key}|${store}`)}">Put back on ${fmtDay(key)}</button>` : ''}</div>` : ''}`, null);
 }
@@ -1320,19 +1320,24 @@ async function saveMove(d, key, store, to) {
 function moveDuty(spec, to) {
   const { d, key, store } = parseSpec(spec); if (!d || !isAdmin()) return;
   const pick = !to;
-  const series = d.freq === 'weekly' ? (to ? `Every week: move ${WD[wdOf(key)]} to ${WD[wdOf(to)]}` : 'Every week (move the weekday)') : (to ? `Every time: the ${ord(+to.slice(8))} of the month` : 'Every time (move the day of the month)');
+  // Plain words for the repeat choice, using the real days (audit Dec 21: "move the weekday" was unclear for duties on two days).
+  const DAY = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const series = dest => { if (d.freq === 'weekly') { const from = wdOf(key), others = (d.weekdays || []).filter(w => w !== from).map(w => DAY[w] + 's');
+      if (!dest || wdOf(dest) === from) return `Every week, from now on (pick a new day above)`;
+      return `Every week, from now on: ${DAY[from]}s become ${DAY[wdOf(dest)]}s${others.length ? ` (${andList(others)} stay the same)` : ''}, at every store`; }
+    return dest ? `Every time, from now on: the ${ord(+dest.slice(8))} of the month, at every store` : 'Every time, from now on (pick a new day above)'; };
   openModal('Move duty', `<p><b>${esc(d.title)}</b>, due ${fmtDay(key)}${to ? ' → ' + parseDay(to).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : ''}</p>
     ${pick ? F.date('to', 'Move to', key) : ''}
     <div class="field"><label>Change</label>
-      <label class="check"><input type="radio" name="scope" value="once" checked> Just this one${store ? ' (' + esc(store) + ' only)' : ' (every store)'}</label>
-      <label class="check"><input type="radio" name="scope" value="series"> ${esc(series)}</label></div>`, async fd => {
+      <label class="check"><input type="radio" name="scope" value="once" checked> Just this one time${store ? ', at ' + esc(store) + ' only' : ', at every store'}</label>
+      <label class="check"><input type="radio" name="scope" value="series"> <span data-series>${esc(series(to))}</span></label></div>`, async fd => {
     const dest = to || fd.get('to'); if (!dest) throw new Error('Pick a day.');
     if (fd.get('scope') === 'once') { await saveMove(d, key, store, dest); toast('Moved just this once'); return; }
     if (d.freq === 'weekly') { const from = wdOf(key), nw = wdOf(dest); const wds = [...new Set((d.weekdays || []).map(w => w === from ? nw : w))].sort();
       await q(sb.from('store_duties').update({ weekdays: wds }).eq('id', d.id)); }
     else await q(sb.from('store_duties').update({ month_day: +dest.slice(8) }).eq('id', d.id));
     toast('Repeat changed');
-  }, { submitLabel: 'Move' });
+  }, { submitLabel: 'Move', onOpen: form => { if (form.to) form.to.addEventListener('change', () => { $('[data-series]', form).textContent = series(form.to.value); }); } });
 }
 async function skipDuty(spec) {
   const { d, key, store } = parseSpec(spec); if (!d || !confirm(`Skip "${d.title}" on ${fmtDay(key)}${store ? ' at ' + store : ' at every store'}?`)) return;

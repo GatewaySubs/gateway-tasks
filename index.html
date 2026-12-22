@@ -216,6 +216,16 @@ details.card[open] summary{margin-bottom:8px}
 .seg{display:inline-flex;background:var(--surface-2);border-radius:10px;padding:3px;gap:2px;flex-wrap:wrap}
 .seg button{border:0;background:none;padding:5px 11px;border-radius:8px;font-weight:600;font-size:.84rem;cursor:pointer;color:var(--muted)}
 .seg button.on{background:var(--surface);color:var(--fg);box-shadow:var(--shadow)}
+mark{background:var(--accent-soft);color:inherit;border-radius:3px;padding:0 1px}
+.doc-snip{margin-top:2px;overflow-wrap:anywhere}
+.doc-body{line-height:1.55;overflow-wrap:anywhere}
+.doc-body h3{margin:18px 0 6px;font-size:1.05rem}
+.doc-body p{margin:0 0 10px}
+.doc-body ul,.doc-body ol{margin:0 0 10px;padding-left:22px}
+.doc-body li{margin:4px 0}
+.doc-table{overflow-x:auto;margin:0 0 12px}
+.doc-table table{border-collapse:collapse;width:100%;font-size:.9rem}
+.doc-table th,.doc-table td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:normal}
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
 .toolbar input[type=search]{flex:1;min-width:160px}
 input,select,textarea{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 10px;width:100%;min-height:38px}
@@ -436,6 +446,6 @@ button.stat:disabled{cursor:default;opacity:.75}
 </div>
 
 <div id="modalRoot"></div>
-<script src="app.js?v=20261221e"></script>
+<script src="app.js?v=20261222a"></script>
 </body>
 </html>

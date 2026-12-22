@@ -107,6 +107,7 @@ async function loadAll() {
     q(sb.from('store_duty_log').select('*').gte('due_on', addDays(today(), -150))).catch(() => []),
     q(sb.from('store_duty_moves').select('*')).catch(() => []),
     q(sb.rpc('duty_sops')).catch(() => [])]);
+  S.docs = await q(sb.from('documents').select('*').order('title')).catch(() => []);
   S.inbox = isAdmin() ? await q(sb.from('inbox').select('*').eq('status', 'new').order('created_at', { ascending: false })) : [];
 }
 async function refresh() { S.justDone?.clear(); S.jdGroup = {}; try { await loadAll(); if (S.view === 'project') await loadPD(); render(); } catch (e) { toast(e.message); } }
@@ -247,6 +248,7 @@ const VIEWS = {
   calendar: { label: 'Calendar', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>' },
   stores: { label: 'Store calendar', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 15l2 2 4-4"/>', show: () => hasStoreCal() },
   routines: { label: 'Routines', show: () => isAdmin() || !myShops().length || S.routines.some(r => r.active && owns(r, S.me.id)), icon: '<path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/>' },
+  docs: { label: 'Documents', icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>' },
   review: { label: 'Review', icon: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>', admin: true },
   inbox: { label: 'Inbox', icon: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>', admin: true },
 };
@@ -264,7 +266,7 @@ function render() {
   renderNav();
   $('#viewTitle').textContent = S.view === 'project' ? 'Project' : VIEWS[S.view].label;
   const v = $('#view'); v.onclick = v.onchange = v.onkeydown = null;
-  v.innerHTML = ({ work: viewWork, calendar: viewCalendar, stores: viewStores, routines: viewRoutines, review: viewReview, inbox: viewInbox, project: viewProject })[S.view]();
+  v.innerHTML = ({ work: viewWork, calendar: viewCalendar, stores: viewStores, routines: viewRoutines, docs: viewDocs, review: viewReview, inbox: viewInbox, project: viewProject })[S.view]();
   if (S.view === 'project') {
     wireProjectPage();
     if (S._refocus) { const sel = S._refocus.startsWith('task:') ? `[data-pg-addtask="${S._refocus.slice(5)}"]` : `[data-pg-cl-new='${S._refocus.replace(/'/g, "\\'")}']`; $(sel)?.focus(); S._refocus = null; }
@@ -588,6 +590,107 @@ function viewRoutines() {
     ${isAdmin() ? '<button class="btn" data-act="new-routine">Add routine</button>' : ''}</div>
     ${hasStoreCal() ? '<p class="muted small" style="margin:0 0 10px">Routines are your own repeating jobs. Store cleaning, maintenance and employee duties live on the <a href="#" data-view="stores">Store calendar</a>.</p>' : ''}
     ${Object.keys(groups).length ? Object.entries(groups).map(([g, rs]) => `<div class="card"><div class="card-head"><h2>${esc(g)}</h2><span class="chip">${rs.length}</span></div>${rs.map(routineRow).join('')}</div>`).join('') : `<div class="card empty">${f === 'mine' ? 'No routines assigned to you yet. An admin assigns owners.' : 'Nothing here.'}</div>`}`;
+}
+
+/* ---------- Documents: search by title and keyword (Hudi, Dec 22) ---------- */
+// The text of each document is kept in the app, so managers can read it here without access to the Drive file.
+const DOC_SKIP = new Set('a an and are at can do does for from how i in is it me my of on or our should the to we what when where who with'.split(' '));
+const docWords = () => { const all = S.filters.q.toLowerCase().replace(/[’']/g, "'").split(/[^a-z0-9'%$]+/).map(x => x.replace(/'s$|^'+|'+$/g, '')).filter(Boolean), w = all.filter(x => !DOC_SKIP.has(x));
+  return [...new Set((w.length ? w : all).map(x => x.length > 4 ? x.replace(/(ies|es|s)$/, '') : x.length > 3 ? x.replace(/s$/, '') : x))]; };
+// A word matches from its start, so "eat" doesn't find "great".
+const wordRe = (w, f = 'i') => new RegExp('(?<![a-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + "[a-z0-9']*", f);
+const plainDoc = b => String(b || '').replace(/^\|[\s:|-]+\|$/gm, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^#+\s*|^\s*[-*•]\s+|\*\*/gm, '').replace(/^\||\|$/gm, '').replace(/\s*\|\s*/g, ' · ').replace(/\s+/g, ' ').trim();
+// The preview line: the stretch of text that holds the most of the searched words.
+function docSnip(text, words) {
+  const at = words.flatMap(w => [...text.matchAll(wordRe(w, 'gi'))].map(m => ({ w, i: m.index }))).sort((a, b) => a.i - b.i); if (!at.length) return '';
+  let best = at[0].i, top = 0;
+  for (const s of at) { const near = at.filter(x => x.i >= s.i && x.i < s.i + 110), n = new Set(near.map(x => x.w)).size;
+    const tight = near.find(x => x.w !== s.w), v = n * 100 - (n > 1 && tight ? Math.min(99, tight.i - s.i) : 0); if (v > top) { top = v; best = s.i; } }
+  const from = best > 40 ? text.indexOf(' ', best - 40) + 1 : 0, end = best + 130;
+  return (from ? '…' : '') + text.slice(from, end) + (text.length > end ? '…' : '');
+}
+const docName = d => d.title.replace(/^SOP:\s*/i, '');
+function markWords(text, words) {
+  if (!words.length) return esc(text);
+  const re = new RegExp(words.map(w => wordRe(w).source).join('|'), 'gi'); let out = '', at = 0;
+  for (const m of text.matchAll(re)) { out += esc(text.slice(at, m.index)) + '<mark>' + esc(m[0]) + '</mark>'; at = m.index + m[0].length; }
+  return out + esc(text.slice(at));
+}
+function docHits() {
+  const words = docWords(), docs = S.docs || [];
+  if (!words.length) return { words, hits: docs.map(d => ({ d })), partial: false };
+  const scored = docs.map(d => { const text = plainDoc(d.body); let score = 0, n = 0;
+    for (const w of words) { const re = wordRe(w), t = re.test(d.title), k = re.test((d.keywords || '') + ' ' + (d.category || '')), i = text.search(re);
+      if (t || k || i >= 0) n++; score += (t ? 10 : 0) + (k ? 4 : 0) + (i >= 0 ? 1 : 0); }
+    return { d, n, score, snip: docSnip(text, words) }; })
+    .filter(x => x.n).sort((a, b) => b.n - a.n || b.score - a.score || a.d.title.localeCompare(b.d.title));
+  const full = scored.filter(x => x.n === words.length);
+  return { words, hits: full.length ? full : scored, partial: !full.length && scored.length > 0 };
+}
+function viewDocs() {
+  const { words, hits, partial } = docHits(), searching = words.length > 0;
+  const row = ({ d, snip }) => `<div class="row" data-open-doc="${d.id}" tabindex="0" role="button"><div class="main"><div class="title">${markWords(docName(d), words)}</div>
+    ${snip ? `<div class="small muted doc-snip">${markWords(snip, words)}</div>` : ''}
+    <div class="meta">${searching && d.category ? `<span>${esc(d.category)}</span>` : ''}${isAdmin() && !d.everyone ? '<span class="chip warn">Admins only</span>' : ''}${isAdmin() && !d.body ? '<span class="chip">Title search only</span>' : ''}</div></div></div>`;
+  const groups = {}; if (!searching) hits.forEach(h => (groups[h.d.category || 'Other'] ||= []).push(h));
+  return `<div class="toolbar"><input type="search" id="q" placeholder="Search by title or keyword" aria-label="Search documents" value="${esc(S.filters.q)}">${isAdmin() ? '<button class="btn" data-act="new-doc">Add document</button>' : ''}</div>
+    ${searching ? `${partial ? '<p class="muted small">Nothing has all of those words. These have some of them.</p>' : ''}<div class="card">${hits.length ? hits.map(row).join('') : `<div class="empty">No document matches "${esc(S.filters.q.trim())}". Try one word, like "delivery" or "meal".</div>`}</div>`
+      : Object.keys(groups).length ? Object.keys(groups).sort().map(g => `<div class="card"><div class="card-head"><h2>${esc(g)}</h2><span class="chip">${groups[g].length}</span></div>${groups[g].map(row).join('')}</div>`).join('') : '<div class="card empty">No documents yet.</div>'}`;
+}
+// Small markdown reader: headings, lists, tables, bold, links. Everything is escaped first.
+function docHtml(src) {
+  const inl = s => esc(s).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => inl(c.trim()));
+  const L = String(src || '').replace(/\r/g, '').split('\n'), out = []; let i = 0;
+  while (i < L.length) { const l = L[i]; let m;
+    if (!l.trim()) { i++; continue; }
+    if ((m = l.match(/^(#{1,4})\s+(.*)/))) { out.push(`<h3>${inl(m[2])}</h3>`); i++; continue; }
+    if (/^\s*\|/.test(l)) { const rows = []; while (i < L.length && /^\s*\|/.test(L[i])) rows.push(L[i++]);
+      const body = rows.slice(1).filter(r => !/^[\s|:-]+$/.test(r));
+      out.push(`<div class="doc-table"><table><thead><tr>${cells(rows[0]).map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${cells(r).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`); continue; }
+    const li = /^\s*(?:[-*•]|\d+[.)])\s+/;
+    if (li.test(l)) { const tag = /^\s*\d/.test(l) ? 'ol' : 'ul', it = []; while (i < L.length && li.test(L[i]) && /^\s*\d/.test(L[i]) === (tag === 'ol')) it.push(`<li>${inl(L[i++].replace(li, ''))}</li>`);
+      out.push(`<${tag}>${it.join('')}</${tag}>`); continue; }
+    const p = [l]; i++; while (i < L.length && L[i].trim() && !li.test(L[i]) && !/^\s*[|#]/.test(L[i])) p.push(L[i++]);
+    out.push(`<p>${p.map(inl).join('<br>')}</p>`); }
+  return out.join('');
+}
+function openDoc(id) {
+  const d = (S.docs || []).find(x => x.id === id); if (!d) return;
+  const words = S.view === 'docs' ? docWords() : [];
+  // Managers only get the Drive link when there is no text to read here: the Drive files are shared with leadership only.
+  const link = d.url && (isAdmin() || !d.body) ? `<a class="btn sm" href="${esc(d.url)}" target="_blank" rel="noopener">Open the original</a>` : '';
+  openModal(esc(docName(d)), `<div class="doc-body">${d.body ? docHtml(d.body) : '<p class="muted">The text of this document isn\'t in the app yet.</p>'}</div>
+    ${isAdmin() && d.body_updated ? `<p class="tiny muted">Text last updated here ${fmtDay(d.body_updated)}. Changes in the original don't carry over by themselves.</p>` : ''}
+    ${link || isAdmin() ? `<div class="btnrow">${link}${isAdmin() ? '<button type="button" class="btn sm" data-doc-edit>Edit</button>' : ''}</div>` : ''}`, null, { onOpen: form => {
+      const e = $('[data-doc-edit]', form); if (e) e.onclick = () => editDoc(id);
+      if (!words.length) return;
+      const re = new RegExp(words.map(w => wordRe(w).source).join('|'), 'i'), tw = document.createTreeWalker($('.doc-body', form), NodeFilter.SHOW_TEXT), nodes = [];
+      while (tw.nextNode()) if (re.test(tw.currentNode.nodeValue)) nodes.push(tw.currentNode);
+      nodes.forEach(n => { const s = document.createElement('span'); s.innerHTML = markWords(n.nodeValue, words); n.replaceWith(s); });
+    } });
+}
+function editDoc(id) {
+  if (!isAdmin()) return;
+  const d = (S.docs || []).find(x => x.id === id) || { title: '', category: '', keywords: '', body: '', url: '', everyone: true };
+  const cats = [...new Set((S.docs || []).map(x => x.category).filter(Boolean))].sort();
+  openModal(id ? 'Edit document' : 'Add document', `${F.text('title', 'Title', d.title, 'required')}
+    ${F.text('category', 'Section', d.category || '', 'list="docCats" placeholder="Like Catering &amp; marketing"')}<datalist id="docCats">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+    ${F.text('keywords', 'Other words people might search for', d.keywords || '', 'placeholder="driver, drop off, mileage"')}
+    ${F.text('url', 'Link to the original (optional)', d.url || '', 'type="url" placeholder="https://"')}
+    ${F.area('body', 'Text (paste it here so people can search and read it)', d.body || '', 'rows="12"')}
+    ${F.check('everyone', 'Managers can find this (off = admins only)', d.everyone)}
+    ${id ? '<div class="btnrow"><button type="button" class="btn sm ghost danger" data-doc-del>Remove from Documents</button></div>' : ''}`, async fd => {
+    const body = nz((fd.get('body') || '').replace(/\r/g, '').trim()), url = nz((fd.get('url') || '').trim());
+    if (!fd.get('title').trim()) throw new Error('Add a title');
+    if (url && !/^https?:\/\//i.test(url)) throw new Error('The link should start with https://');
+    const row = { title: fd.get('title').trim(), category: nz((fd.get('category') || '').trim()), keywords: nz((fd.get('keywords') || '').trim()), url, body, everyone: !!fd.get('everyone'), updated_at: new Date().toISOString() };
+    if (body !== nz((d.body || '').trim())) row.body_updated = body ? today() : null;
+    if (id) await q(sb.from('documents').update(row).eq('id', id)); else await q(sb.from('documents').insert(row));
+    toast('Saved');
+  }, { onOpen: form => { const b = $('[data-doc-del]', form); if (b) b.onclick = async () => {
+    if (!confirm(`Remove "${docName(d)}" from Documents? The original file stays where it is.`)) return;
+    try { await q(sb.from('documents').delete().eq('id', id)); closeModal(); toast('Removed'); refresh(); } catch (e) { toast(e.message); } }; } });
 }
 
 function viewReview() {
@@ -1307,7 +1410,7 @@ function openDuty(spec) {
       <div><span class="muted small">Repeats</span><div>${esc(dutyRepeat(d))}</div></div>
       <div><span class="muted small">Stores</span><div>${esc(d.stores?.length ? d.stores.join(', ') : 'Every store')}</div></div></div>
     ${d.details ? `<p>${esc(d.details)}</p>` : ''}
-    <h3 class="small muted">SOP</h3>${sops.length ? sops.map(s => `<a class="btn sm" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name || s.title)}</a>`).join(' ') : `<p class="small muted">${d.sop_task_ids?.length ? 'The how-to for this is still being written. ' + d.sop_task_ids.map(id => S.tasks.some(t => t.id === id) ? `<a href="#" data-open-task="${esc(id)}">See where it stands</a>` : '').filter(Boolean).slice(0, 1).join('') : 'No how-to linked yet.'}</p>`}
+    <h3 class="small muted">SOP</h3>${sops.length ? sops.map(s => { const doc = (S.docs || []).find(x => x.url === s.url && x.body); return doc ? `<button type="button" class="btn sm" data-open-doc="${doc.id}">${esc(s.name || s.title)}</button>` : `<a class="btn sm" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name || s.title)}</a>`; }).join(' ') : `<p class="small muted">${d.sop_task_ids?.length ? 'The how-to for this is still being written. ' + d.sop_task_ids.map(id => S.tasks.some(t => t.id === id) ? `<a href="#" data-open-task="${esc(id)}">See where it stands</a>` : '').filter(Boolean).slice(0, 1).join('') : 'No how-to linked yet.'}</p>`}
     <h3 class="small muted">${stores.length > 1 ? 'Stores' : 'Check off'}</h3>${stores.map(row).join('')}
     ${isAdmin() ? `<div class="btnrow"><button type="button" class="btn" data-duty-edit="${d.id}">Edit repeat</button>${d.freq !== 'weekly' || d.weekdays?.length ? `<button type="button" class="btn" data-duty-move="${esc(`${d.id}|${key}|${store}`)}">Move this one</button><button type="button" class="btn ghost" data-duty-skip="${esc(`${d.id}|${key}|${store}`)}">Skip this one</button>` : ''}${mv ? `<button type="button" class="btn ghost" data-duty-unmove="${esc(`${d.id}|${key}|${store}`)}">Put back on ${fmtDay(key)}</button>` : ''}</div>` : ''}`, null);
 }
@@ -1497,6 +1600,7 @@ document.addEventListener('click', e => {
     if (!confirm(`Remove "${fr.dataset.fileName}"? It moves to Google Drive's trash, where it can be restored for 30 days.`)) return;
     q(sb.rpc('remove_attachment', { aid: fr.dataset.fileRemove })).then(() => { fr.closest('[data-file-row]')?.remove(); toast('File removed'); if (S.view === 'project') refresh(); }).catch(err => toast(err.message));
     return; }
+  const od = e.target.closest('[data-open-doc]'); if (od) { e.preventDefault(); openDoc(od.dataset.openDoc); return; }
   const hb = e.target.closest('[data-hide]'); if (hb) { e.stopPropagation(); toggleHidden(hb.dataset.hide); return; }
   if (e.target.closest('[data-notes-read]')) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('person_id', S.me.id).is('read_at', null)).then(refresh).catch(err => toast(err.message)); return; }
   const nt = e.target.closest('[data-note]'); if (nt) { q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('id', nt.dataset.note)).catch(() => {}); S.notes = S.notes.filter(n => String(n.id) !== nt.dataset.note); if (nt.dataset.task) openTask(nt.dataset.task); else if (nt.dataset.proj) openProject(nt.dataset.proj); else refresh(); return; }
@@ -1526,9 +1630,10 @@ document.addEventListener('click', e => {
   if (t.dataset.inboxProject) return inboxDecide(t.dataset.inboxProject, 'project');
   if (t.dataset.inboxDismiss) return inboxDecide(t.dataset.inboxDismiss, 'dismiss');
   if (t.closest('[data-seg]')) { S.filters[t.closest('[data-seg]').dataset.seg] = t.dataset.val; render(); return; }
-  ({ 'new-project': () => newProject(), 'quick-add': () => quickAdd(), 'new-routine': () => newRoutine(), 'new-mkt': () => openMkt(null) })[t.dataset.act]?.();
+  ({ 'new-project': () => newProject(), 'quick-add': () => quickAdd(), 'new-routine': () => newRoutine(), 'new-mkt': () => openMkt(null), 'new-doc': () => editDoc(null) })[t.dataset.act]?.();
 });
 document.addEventListener('change', e => { const k = e.target.dataset?.cal; if (!k) return; const c = calPrefs(); c[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; render(); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('.row[data-open-doc]')) openDoc(e.target.dataset.openDoc); });
 document.addEventListener('input', e => { if (e.target.id === 'q') { S.filters.q = e.target.value; S._focusQ = true; render(); } });
 $('#fab').onclick = () => quickAdd();
 // Board drag and drop (computer): drop a card on a column to change its Stage.

@@ -599,7 +599,7 @@ const docWords = () => { const all = S.filters.q.toLowerCase().replace(/[’']/g
   return [...new Set((w.length ? w : all).map(x => x.length > 4 ? x.replace(/(ies|es|s)$/, '') : x.length > 3 ? x.replace(/s$/, '') : x))]; };
 // A word matches from its start, so "eat" doesn't find "great".
 const wordRe = (w, f = 'i') => new RegExp('(?<![a-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + "[a-z0-9']*", f);
-const plainDoc = b => String(b || '').replace(/^\|[\s:|-]+\|$/gm, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^#+\s*|^\s*[-*•]\s+|\*\*/gm, '').replace(/^\||\|$/gm, '').replace(/\s*\|\s*/g, ' · ').replace(/\s+/g, ' ').trim();
+const plainDoc = b => String(b || '').replace(/^\|[\s:|-]+\|$/gm, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^#+\s*|^\s*[-*•]\s+|\*\*|(?<!\S)\*(?=\S)|(?<=\S)\*(?!\S)/gm, '').replace(/^\||\|$/gm, '').replace(/\s*\|\s*/g, ' · ').replace(/\s+/g, ' ').trim();
 // The preview line: the stretch of text that holds the most of the searched words.
 function docSnip(text, words) {
   const at = words.flatMap(w => [...text.matchAll(wordRe(w, 'gi'))].map(m => ({ w, i: m.index }))).sort((a, b) => a.i - b.i); if (!at.length) return '';
@@ -639,7 +639,7 @@ function viewDocs() {
 }
 // Small markdown reader: headings, lists, tables, bold, links. Everything is escaped first.
 function docHtml(src) {
-  const inl = s => esc(s).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  const inl = s => esc(s).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[\s(])\*([^\s*][^*]*?)\*(?=$|[\s).,;:!?])/g, '$1<i>$2</i>');
   const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => inl(c.trim()));
   const L = String(src || '').replace(/\r/g, '').split('\n'), out = []; let i = 0;
   while (i < L.length) { const l = L[i]; let m;
@@ -649,7 +649,7 @@ function docHtml(src) {
       const body = rows.slice(1).filter(r => !/^[\s|:-]+$/.test(r));
       out.push(`<div class="doc-table"><table><thead><tr>${cells(rows[0]).map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${cells(r).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`); continue; }
     const li = /^\s*(?:[-*•]|\d+[.)])\s+/;
-    if (li.test(l)) { const tag = /^\s*\d/.test(l) ? 'ol' : 'ul', it = []; while (i < L.length && li.test(L[i]) && /^\s*\d/.test(L[i]) === (tag === 'ol')) it.push(`<li>${inl(L[i++].replace(li, ''))}</li>`);
+    if (li.test(l)) { const tag = /^\s*\d/.test(l) ? 'ol' : 'ul', it = []; while (i < L.length && li.test(L[i]) && /^\s*\d/.test(L[i]) === (tag === 'ol')) { const x = L[i++], num = x.match(/^\s*(\d+)/); it.push(`<li${num ? ` value="${num[1]}"` : ''}${/^(\s{2,}|\t)/.test(x) ? ' class="sub"' : ''}>${inl(x.replace(li, ''))}</li>`); }
       out.push(`<${tag}>${it.join('')}</${tag}>`); continue; }
     const p = [l]; i++; while (i < L.length && L[i].trim() && !li.test(L[i]) && !/^\s*[|#]/.test(L[i])) p.push(L[i++]);
     out.push(`<p>${p.map(inl).join('<br>')}</p>`); }
@@ -661,7 +661,7 @@ function openDoc(id) {
   // Managers only get the Drive link when there is no text to read here: the Drive files are shared with leadership only.
   const link = d.url && (isAdmin() || !d.body) ? `<a class="btn sm" href="${esc(d.url)}" target="_blank" rel="noopener">Open the original</a>` : '';
   openModal(esc(docName(d)), `<div class="doc-body">${d.body ? docHtml(d.body) : '<p class="muted">The text of this document isn\'t in the app yet.</p>'}</div>
-    ${isAdmin() && d.body_updated ? `<p class="tiny muted">Text last updated here ${fmtDay(d.body_updated)}. Changes in the original don't carry over by themselves.</p>` : ''}
+    ${isAdmin() && d.body_updated ? `<p class="tiny muted">${d.source_modified ? `Matches the Google Doc as of ${fmtDay(d.body_updated)}. Edits there show up here within about 5 minutes.` : `Text last updated here ${fmtDay(d.body_updated)}.`}</p>` : ''}
     ${link || isAdmin() ? `<div class="btnrow">${link}${isAdmin() ? '<button type="button" class="btn sm" data-doc-edit>Edit</button>' : ''}</div>` : ''}`, null, { onOpen: form => {
       const e = $('[data-doc-edit]', form); if (e) e.onclick = () => editDoc(id);
       if (!words.length) return;
@@ -678,7 +678,7 @@ function editDoc(id) {
     ${F.text('category', 'Section', d.category || '', 'list="docCats" placeholder="Like Catering &amp; marketing"')}<datalist id="docCats">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
     ${F.text('keywords', 'Other words people might search for', d.keywords || '', 'placeholder="driver, drop off, mileage"')}
     ${F.text('url', 'Link to the original (optional)', d.url || '', 'type="url" placeholder="https://"')}
-    ${F.area('body', 'Text (paste it here so people can search and read it)', d.body || '', 'rows="12"')}
+    ${d.source_modified ? F.area('body', 'Text (comes from the Google Doc; make changes there)', d.body || '', 'rows="8" readonly') : F.area('body', 'Text (paste it here, or link a Google Doc and it fills in by itself)', d.body || '', 'rows="12"')}
     ${F.check('everyone', 'Managers can find this (off = admins only)', d.everyone)}
     ${id ? '<div class="btnrow"><button type="button" class="btn sm ghost danger" data-doc-del>Remove from Documents</button></div>' : ''}`, async fd => {
     const body = nz((fd.get('body') || '').replace(/\r/g, '').trim()), url = nz((fd.get('url') || '').trim());
